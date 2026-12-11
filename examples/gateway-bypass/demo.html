@@ -1,0 +1,2251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>为什么一半请求没有审计日志？</title>
+  <style>
+    :root {
+      --bg: #0F3460;
+      --bg-outer: #0A2342;
+      --surface: rgba(15, 52, 96, 0.92);
+      --surface-solid: #123F74;
+      --surface-2: #194C8A;
+      --border: rgba(234, 242, 255, 0.25);
+      --ink: #EAF2FF;
+      --dim: #9CC0E8;
+      --accent: #60A5FA;
+      --accent2: #FF6B5B;
+      --danger: #FF6B5B;
+      --success: #4ADE80;
+      --amber: #FBBF24;
+      --font-display: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-body);
+      background: var(--bg-outer);
+      color: var(--ink);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tdv-abs { position: absolute; }
+
+    /* Minimal Topbar */
+    .tdv-topbar {
+      height: 46px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-solid);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      z-index: 30;
+    }
+    .tdv-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .tdv-title {
+      font-family: var(--font-display);
+      font-size: 14px;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tdv-theme-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--dim);
+      white-space: nowrap;
+    }
+    .tdv-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Center Viewport */
+    .tdv-viewport {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 12px;
+    }
+    .tdv-scaler {
+      position: relative;
+      flex-shrink: 0;
+    }
+    #tdv-stage {
+      will-change: transform, filter;
+    }
+    #tdv-stage.is-interactive-dim {
+      filter: brightness(0.45) blur(3px);
+    }
+
+    /* One-Spot Tell Overlay (Responsive CSS pixels, crisp on mobile & desktop) */
+    .tdv-tell-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      z-index: 22;
+    }
+    .tdv-tell-card {
+      width: min(680px, 92%);
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 34px 24px;
+      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.42);
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .tdv-tell-tag {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .tdv-tell-title {
+      font-family: var(--font-display);
+      font-size: clamp(20px, 3vw, 32px);
+      font-weight: 900;
+      line-height: 1.3;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    .tdv-tell-body {
+      font-size: clamp(14px, 1.8vw, 18px);
+      line-height: 1.6;
+      color: var(--dim);
+    }
+    .tdv-tell-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3.5px;
+      background: var(--surface-2);
+    }
+    .tdv-tell-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+    }
+
+    /* Interactive Stop Beat Overlay */
+    .tdv-interactive-layer {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 25;
+      overflow-y: auto;
+    }
+    .tdv-interactive-layer.active { display: flex; }
+    .tdv-interactive-box {
+      width: min(860px, 96%);
+      max-height: 92%;
+      overflow-y: auto;
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1.5px solid var(--accent);
+      border-radius: 18px;
+      padding: 22px 26px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      user-select: text;
+    }
+    .tdv-inter-footer {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Bottom Transport Bar */
+    .tdv-controls {
+      background: var(--surface-solid);
+      border-top: 1px solid var(--border);
+      padding: 10px 18px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+      z-index: 30;
+    }
+    .tdv-scrubber {
+      position: relative;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .tdv-scrub-rail {
+      position: relative;
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .tdv-scrub-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+      border-radius: 999px;
+    }
+    .tdv-scrub-markers {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .tdv-marker {
+      position: absolute;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--dim);
+      border: 1.5px solid var(--surface-solid);
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+      transition: transform 0.15s, background 0.15s;
+    }
+    .tdv-marker:hover { transform: translate(-50%, -50%) scale(1.45); background: var(--ink); }
+    .tdv-marker.is-interactive { background: var(--amber); width: 10px; height: 10px; }
+
+    .tdv-ctrl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tdv-btn-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .tdv-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--ink);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .tdv-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .tdv-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .tdv-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #0B1120;
+    }
+    [data-light="1"] .tdv-btn.primary { color: #FFFFFF; }
+    .tdv-meta-readout {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--dim);
+      min-width: 0;
+    }
+    .tdv-beat-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 420px;
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    @media (max-width: 780px) {
+      .tdv-topbar { height: 42px; padding: 0 12px; }
+      .tdv-theme-tag { display: none; }
+      .tdv-viewport { padding: 6px; }
+      .tdv-tell-card { padding: 20px 18px 18px; }
+      .tdv-interactive-box { padding: 16px; }
+      .tdv-controls { padding: 8px 12px 10px; }
+      .tdv-beat-label { max-width: 190px; font-size: 11px; }
+      .tdv-btn { padding: 5px 9px; font-size: 12px; }
+    }
+
+    
+  </style>
+</head>
+<body>
+  <header class="tdv-topbar">
+    <div class="tdv-topbar-left">
+      <div class="tdv-title" id="tdv-title">为什么一半请求没有审计日志？</div>
+      <div class="tdv-theme-tag" id="tdv-theme-tag"></div>
+    </div>
+    <div class="tdv-topbar-right">
+      <button class="tdv-btn" id="tdv-btn-speed" title="切换播放倍速">1×</button>
+      <button class="tdv-btn" id="tdv-btn-restart" title="从头播放 (R)">↻ 重播</button>
+    </div>
+  </header>
+
+  <main class="tdv-viewport" id="tdv-viewport">
+    <div class="tdv-scaler" id="tdv-scaler">
+      <div id="tdv-stage"></div>
+    </div>
+
+    <div class="tdv-tell-layer" id="tdv-tell-layer">
+      <div class="tdv-tell-card" id="tdv-tell-card">
+        <div class="tdv-tell-tag" id="tdv-tell-tag"></div>
+        <div class="tdv-tell-title" id="tdv-tell-title"></div>
+        <div class="tdv-tell-body" id="tdv-tell-body"></div>
+        <div class="tdv-tell-track"><div class="tdv-tell-bar" id="tdv-tell-bar"></div></div>
+      </div>
+    </div>
+
+    <div class="tdv-interactive-layer" id="tdv-interactive-layer">
+      <div class="tdv-interactive-box">
+        <div id="tdv-interactive-slot"></div>
+        <div class="tdv-inter-footer">
+          <span style="font-size:12px;color:var(--dim);">体验完成后可继续播放</span>
+          <button class="tdv-btn primary" id="tdv-interactive-resume">继续播放 → (Space)</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="tdv-controls">
+    <div class="tdv-scrubber" id="tdv-scrubber" title="拖动或点击跳转进度">
+      <div class="tdv-scrub-rail"><div class="tdv-scrub-fill" id="tdv-scrub-fill"></div></div>
+      <div class="tdv-scrub-markers" id="tdv-scrub-markers"></div>
+    </div>
+    <div class="tdv-ctrl-row">
+      <div class="tdv-btn-group">
+        <button class="tdv-btn primary" id="tdv-btn-play">▶ 播放</button>
+        <button class="tdv-btn" id="tdv-btn-prev">← 上一拍</button>
+        <button class="tdv-btn" id="tdv-btn-next">下一拍 →</button>
+      </div>
+      <div class="tdv-meta-readout">
+        <span class="tdv-beat-label" id="tdv-beat-label"></span>
+        <span id="tdv-time">00:00 / 00:00</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+/* tech-design-visualizer · themes.js
+ * 8 pure-code engineering visual systems adapted from vibe-knowledge + tech-design-visualizer.
+ * Zero external fonts/CDNs required; system CJK + mono fallbacks keep single-file HTML self-contained.
+ */
+(function (G) {
+  const TDV = (G.TDV = G.TDV || {});
+
+  const SANS = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif';
+  const SERIF = '"Songti SC", "STSong", "Noto Serif SC", Georgia, "Times New Roman", serif';
+  const KAITI = '"Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", serif';
+  const MONO = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "JetBrains Mono", monospace';
+
+  TDV.THEMES = {
+    blueprint: {
+      key: "blueprint",
+      name: "蓝图专利图",
+      en: "BLUEPRINT",
+      light: false,
+      bg: "#0F3460",
+      bgOuter: "#0A2342",
+      surface: "rgba(15, 52, 96, 0.92)",
+      surfaceSolid: "#123F74",
+      surface2: "#194C8A",
+      border: "rgba(234, 242, 255, 0.32)",
+      ink: "#EAF2FF",
+      dim: "#9CC0E8",
+      accent: "#60A5FA",
+      accent2: "#FF6B5B",
+      danger: "#FF6B5B",
+      success: "#4ADE80",
+      amber: "#FBBF24",
+      line: "rgba(234, 242, 255, 0.65)",
+      codeBg: "#081C36",
+      fontDisplay: SANS,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: KAITI,
+      stageCss: `
+        background-color: #123F74;
+        background-image:
+          linear-gradient(rgba(234,242,255,0.06) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(234,242,255,0.06) 1px, transparent 1px),
+          linear-gradient(rgba(234,242,255,0.14) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(234,242,255,0.14) 1px, transparent 1px);
+        background-size: 40px 40px, 40px 40px, 200px 200px, 200px 200px;
+      `,
+      decorHtml: (meta) => `
+        <div style="position:absolute;inset:22px;border:1.5px solid rgba(234,242,255,0.38);pointer-events:none;">
+          <div style="position:absolute;inset:5px;border:1px dashed rgba(234,242,255,0.16);"></div>
+        </div>
+        <div style="position:absolute;right:34px;bottom:34px;border:1.5px solid rgba(234,242,255,0.45);background:rgba(12,41,78,0.88);padding:8px 14px;font-family:${MONO};font-size:12px;color:#EAF2FF;line-height:1.55;pointer-events:none;z-index:2;">
+          <div style="color:#9CC0E8;letter-spacing:1.5px;">FIG. 01 // BLUEPRINT SPEC</div>
+          <div style="font-weight:700;">${(meta && meta.title) ? meta.title.slice(0, 26) : "SYSTEM ARCHITECTURE"}</div>
+        </div>
+      `
+    },
+
+    darkmath: {
+      key: "darkmath",
+      name: "深色数学",
+      en: "DARK MATH",
+      light: false,
+      bg: "#0F1014",
+      bgOuter: "#090A0D",
+      surface: "rgba(18, 20, 28, 0.92)",
+      surfaceSolid: "#161822",
+      surface2: "#202434",
+      border: "rgba(236, 236, 236, 0.16)",
+      ink: "#ECECEC",
+      dim: "#94A3B8",
+      accent: "#58C4DD",
+      accent2: "#F4D35E",
+      danger: "#FC6255",
+      success: "#83C167",
+      amber: "#F4D35E",
+      line: "rgba(88, 196, 221, 0.55)",
+      codeBg: "#0A0B0F",
+      fontDisplay: SERIF,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: SERIF,
+      stageCss: `
+        background: radial-gradient(ellipse at 50% 45%, #161925 0%, #0F1014 72%, #090A0D 100%);
+      `,
+      decorHtml: () => `
+        <div style="position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,0.06) 1px, transparent 0);background-size:48px 48px;pointer-events:none;opacity:0.45;"></div>
+      `
+    },
+
+    isometric: {
+      key: "isometric",
+      name: "等轴测剖面",
+      en: "ISOMETRIC",
+      light: true,
+      bg: "#EEF1F4",
+      bgOuter: "#DCE2E9",
+      surface: "rgba(255, 255, 255, 0.94)",
+      surfaceSolid: "#FFFFFF",
+      surface2: "#E4E9EF",
+      border: "#CBD5E1",
+      ink: "#1E293B",
+      dim: "#64748B",
+      accent: "#FF7A1A",
+      accent2: "#2563EB",
+      danger: "#E12D39",
+      success: "#059669",
+      amber: "#D97706",
+      line: "rgba(30, 41, 59, 0.35)",
+      codeBg: "#1E293B",
+      fontDisplay: SANS,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: SANS,
+      stageCss: `
+        background-color: #EEF1F4;
+        background-image:
+          linear-gradient(30deg, rgba(15,23,42,0.04) 1px, transparent 1px),
+          linear-gradient(150deg, rgba(15,23,42,0.04) 1px, transparent 1px);
+        background-size: 56px 32px;
+      `,
+      decorHtml: () => `
+        <div style="position:absolute;left:32px;top:24px;width:16px;height:16px;border-left:2px solid #94A3B8;border-top:2px solid #94A3B8;pointer-events:none;"></div>
+        <div style="position:absolute;right:32px;top:24px;width:16px;height:16px;border-right:2px solid #94A3B8;border-top:2px solid #94A3B8;pointer-events:none;"></div>
+        <div style="position:absolute;left:32px;bottom:24px;width:16px;height:16px;border-left:2px solid #94A3B8;border-bottom:2px solid #94A3B8;pointer-events:none;"></div>
+        <div style="position:absolute;right:32px;bottom:24px;width:16px;height:16px;border-right:2px solid #94A3B8;border-bottom:2px solid #94A3B8;pointer-events:none;"></div>
+      `
+    },
+
+    investigation: {
+      key: "investigation",
+      name: "视觉调查",
+      en: "VISUAL INVESTIGATION",
+      light: false,
+      bg: "#101114",
+      bgOuter: "#090A0C",
+      surface: "rgba(22, 24, 29, 0.94)",
+      surfaceSolid: "#181A20",
+      surface2: "#242730",
+      border: "rgba(239, 230, 208, 0.18)",
+      ink: "#EFE6D0",
+      dim: "#A1998A",
+      accent: "#FFD600",
+      accent2: "#FF3B30",
+      danger: "#FF3B30",
+      success: "#34D399",
+      amber: "#FFD600",
+      line: "rgba(239, 230, 208, 0.4)",
+      codeBg: "#1A1815",
+      paperBg: "#EFE6D0",
+      paperInk: "#2A2420",
+      fontDisplay: SERIF,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: KAITI,
+      stageCss: `
+        background: radial-gradient(ellipse at 50% 42%, #1C1E24 0%, #101114 70%, #090A0C 100%);
+      `,
+      decorHtml: () => `
+        <div style="position:absolute;inset:0;background:radial-gradient(ellipse at 50% 50%, transparent 58%, rgba(0,0,0,0.48) 100%);pointer-events:none;z-index:1;"></div>
+      `
+    },
+
+    keynote: {
+      key: "keynote",
+      name: "发布会极简",
+      en: "KEYNOTE",
+      light: false,
+      bg: "#000000",
+      bgOuter: "#000000",
+      surface: "rgba(20, 20, 24, 0.92)",
+      surfaceSolid: "#141418",
+      surface2: "#1F1F26",
+      border: "rgba(255, 255, 255, 0.14)",
+      ink: "#F5F5F7",
+      dim: "#86868B",
+      accent: "#F2A54A",
+      accent2: "#38BDF8",
+      danger: "#FF453A",
+      success: "#30D158",
+      amber: "#FFE7A3",
+      line: "rgba(245, 245, 247, 0.25)",
+      codeBg: "#0D0D10",
+      fontDisplay: SANS,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: SANS,
+      stageCss: `
+        background: radial-gradient(circle at 50% 45%, rgba(40, 82, 160, 0.22) 0%, #000000 62%);
+      `,
+      decorHtml: () => ""
+    },
+
+    metro: {
+      key: "metro",
+      name: "地铁线路图",
+      en: "METRO MAP",
+      light: true,
+      bg: "#FAFAF7",
+      bgOuter: "#ECECE6",
+      surface: "rgba(255, 255, 255, 0.96)",
+      surfaceSolid: "#FFFFFF",
+      surface2: "#F1F1EC",
+      border: "#D6D6CE",
+      ink: "#1A1A1A",
+      dim: "#6B6B63",
+      accent: "#E4002B",
+      accent2: "#F2A900",
+      danger: "#E4002B",
+      success: "#00843D",
+      amber: "#F2A900",
+      line: "#1A1A1A",
+      codeBg: "#1A1A1A",
+      fontDisplay: SANS,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: SANS,
+      stageCss: `
+        background-color: #FAFAF7;
+        background-image: radial-gradient(rgba(26,26,26,0.08) 1px, transparent 0);
+        background-size: 32px 32px;
+      `,
+      decorHtml: () => `
+        <div style="position:absolute;left:0;right:0;top:0;height:6px;background:linear-gradient(90deg,#E4002B 0 38%,#F2A900 38% 68%,#0066B3 68% 100%);pointer-events:none;z-index:2;"></div>
+      `
+    },
+
+    chalk: {
+      key: "chalk",
+      name: "粉笔黑板",
+      en: "CHALKBOARD",
+      light: false,
+      bg: "#1F4A42",
+      bgOuter: "#14312C",
+      surface: "rgba(24, 58, 52, 0.94)",
+      surfaceSolid: "#1A3F38",
+      surface2: "#24574D",
+      border: "rgba(238, 236, 227, 0.26)",
+      ink: "#EEECE3",
+      dim: "#B2CEC7",
+      accent: "#F5D76E",
+      accent2: "#F28B82",
+      danger: "#F28B82",
+      success: "#8CE0A7",
+      amber: "#F5D76E",
+      line: "rgba(238, 236, 227, 0.72)",
+      codeBg: "#14312C",
+      fontDisplay: KAITI,
+      fontBody: SANS,
+      fontMono: MONO,
+      fontHand: KAITI,
+      stageCss: `
+        background: radial-gradient(ellipse at 50% 45%, #26594F 0%, #1F4A42 62%, #173A33 100%);
+      `,
+      decorHtml: () => `
+        <div style="position:absolute;left:0;right:0;bottom:0;height:14px;background:linear-gradient(180deg,#8C6239,#5E3F21);box-shadow:0 -3px 10px rgba(0,0,0,0.35);pointer-events:none;z-index:2;"></div>
+        <div style="position:absolute;inset:0;background:radial-gradient(circle at 26% 32%, rgba(255,255,255,0.045) 0%, transparent 42%), radial-gradient(circle at 74% 64%, rgba(255,255,255,0.035) 0%, transparent 38%);pointer-events:none;"></div>
+      `
+    },
+
+    editorial: {
+      key: "editorial",
+      name: "杂志编辑",
+      en: "EDITORIAL",
+      light: true,
+      bg: "#F6F1E7",
+      bgOuter: "#EAE2D3",
+      surface: "rgba(255, 253, 249, 0.96)",
+      surfaceSolid: "#FFFDF9",
+      surface2: "#ECE4D4",
+      border: "#D2C6B2",
+      ink: "#1E1B17",
+      dim: "#6B6156",
+      accent: "#B3261E",
+      accent2: "#1D4ED8",
+      danger: "#B3261E",
+      success: "#15803D",
+      amber: "#B45309",
+      line: "rgba(30, 27, 23, 0.35)",
+      codeBg: "#1E1B17",
+      fontDisplay: SERIF,
+      fontBody: SERIF,
+      fontMono: MONO,
+      fontHand: SERIF,
+      stageCss: `
+        background-color: #F6F1E7;
+      `,
+      decorHtml: (meta) => `
+        <div style="position:absolute;left:56px;right:56px;top:36px;border-top:2px solid #1E1B17;border-bottom:1px solid #1E1B17;height:6px;pointer-events:none;z-index:2;"></div>
+        <div style="position:absolute;left:56px;top:14px;font-family:${MONO};font-size:12px;letter-spacing:2px;color:#6B6156;pointer-events:none;z-index:2;">TECH DESIGN REVIEW // ${(meta && meta.en) ? meta.en : "BRIEF"}</div>
+      `
+    }
+  };
+
+  TDV.getTheme = function (key) {
+    return TDV.THEMES[key] || TDV.THEMES.blueprint;
+  };
+
+  TDV.applyThemeVars = function (rootEl, theme) {
+    const vars = {
+      "--bg": theme.bg,
+      "--bg-outer": theme.bgOuter,
+      "--surface": theme.surface,
+      "--surface-solid": theme.surfaceSolid,
+      "--surface-2": theme.surface2,
+      "--border": theme.border,
+      "--ink": theme.ink,
+      "--dim": theme.dim,
+      "--accent": theme.accent,
+      "--accent2": theme.accent2,
+      "--danger": theme.danger,
+      "--success": theme.success,
+      "--amber": theme.amber,
+      "--line": theme.line,
+      "--code-bg": theme.codeBg,
+      "--font-display": theme.fontDisplay,
+      "--font-body": theme.fontBody,
+      "--font-mono": theme.fontMono,
+      "--font-hand": theme.fontHand
+    };
+    Object.keys(vars).forEach((k) => rootEl.style.setProperty(k, vars[k]));
+    rootEl.dataset.theme = theme.key;
+    rootEl.dataset.light = theme.light ? "1" : "0";
+  };
+})(window);
+
+  </script>
+  <script>
+/* tech-design-visualizer · stage-player.js
+ * Pure-function seek(t) timeline engine + One-Spot Tell-Then-Show coordinator + Interactive Stop Beats.
+ * Logical canvas is 1600x900 (16:9), auto-scaled to fit viewport while Tell/HUD/Interactive layers stay responsive.
+ */
+(function (G) {
+  const TDV = (G.TDV = G.TDV || {});
+
+  // ── Math, Easing & DOM Helpers ──────────────────────────────────────────────
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const inv = (t, a, b) => clamp((t - a) / Math.max(0.0001, b - a));
+  const eOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+  const eInCubic = (x) => Math.pow(clamp(x), 3);
+  const eInOutCubic = (x) => {
+    const t = clamp(x);
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  };
+  const eOutQuint = (x) => 1 - Math.pow(1 - clamp(x), 5);
+  const spring = (dt, freq = 2.4, damp = 0.55) => {
+    if (dt <= 0) return 0;
+    const w = freq * Math.PI * 2;
+    const z = clamp(damp, 0.05, 0.99);
+    const wd = w * Math.sqrt(1 - z * z);
+    const val = 1 - Math.exp(-z * w * dt) * (Math.cos(wd * dt) + (z * w / wd) * Math.sin(wd * dt));
+    return dt > 4 ? 1 : val;
+  };
+  const rng = (seed = 1) => {
+    let s = (seed >>> 0) || 1;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  };
+
+  function el(parent, cls = "", style = "", html = "") {
+    const d = document.createElement("div");
+    if (cls) d.className = cls;
+    if (style) d.style.cssText = style;
+    if (html !== undefined && html !== null && html !== "") d.innerHTML = html;
+    if (parent) parent.appendChild(d);
+    return d;
+  }
+
+  function css(node, props) {
+    if (!node) return;
+    for (const k in props) {
+      if (node.style[k] !== props[k]) node.style[k] = props[k];
+    }
+  }
+
+  function svgEl(tag, attrs = {}, parent = null) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const k in attrs) n.setAttribute(k, String(attrs[k]));
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+
+  TDV.util = { clamp, lerp, inv, eOutCubic, eInCubic, eInOutCubic, eOutQuint, spring, rng, el, css, svgEl };
+
+  // ── StagePlayer ─────────────────────────────────────────────────────────────
+  const STAGE_W = 1600;
+  const STAGE_H = 900;
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  TDV.mount = function mount(filmDef) {
+    const params = new URLSearchParams(window.location.search);
+    const qaMode = params.get("qa") === "1";
+
+    const meta = filmDef.meta || { title: "Tech Design Visualizer" };
+    const theme = TDV.getTheme(filmDef.theme || "blueprint");
+    TDV.applyThemeVars(document.documentElement, theme);
+
+    if (meta.title) document.title = meta.title;
+    const titleEl = document.getElementById("tdv-title");
+    const themeTagEl = document.getElementById("tdv-theme-tag");
+    if (titleEl) titleEl.textContent = meta.title || "Tech Design Visualizer";
+    if (themeTagEl) themeTagEl.textContent = `${theme.name} · ${theme.en}`;
+
+    const viewport = document.getElementById("tdv-viewport");
+    const scaler = document.getElementById("tdv-scaler");
+    const stage = document.getElementById("tdv-stage");
+    const tellLayer = document.getElementById("tdv-tell-layer");
+    const tellCard = document.getElementById("tdv-tell-card");
+    const tellTag = document.getElementById("tdv-tell-tag");
+    const tellTitle = document.getElementById("tdv-tell-title");
+    const tellBody = document.getElementById("tdv-tell-body");
+    const tellBar = document.getElementById("tdv-tell-bar");
+    const interLayer = document.getElementById("tdv-interactive-layer");
+    const interSlot = document.getElementById("tdv-interactive-slot");
+    const interResumeBtn = document.getElementById("tdv-interactive-resume");
+
+    const btnPlay = document.getElementById("tdv-btn-play");
+    const btnPrev = document.getElementById("tdv-btn-prev");
+    const btnNext = document.getElementById("tdv-btn-next");
+    const btnRestart = document.getElementById("tdv-btn-restart");
+    const btnSpeed = document.getElementById("tdv-btn-speed");
+    const scrubber = document.getElementById("tdv-scrubber");
+    const scrubFill = document.getElementById("tdv-scrub-fill");
+    const scrubMarkers = document.getElementById("tdv-scrub-markers");
+    const timeReadout = document.getElementById("tdv-time");
+    const beatReadout = document.getElementById("tdv-beat-label");
+
+    // Style stage backdrop & decor
+    stage.style.cssText = `position:relative;width:${STAGE_W}px;height:${STAGE_H}px;overflow:hidden;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,0.38);${theme.stageCss || ""}`;
+    const decorRoot = el(stage, "tdv-decor", "position:absolute;inset:0;pointer-events:none;z-index:1;");
+    if (theme.decorHtml) decorRoot.innerHTML = theme.decorHtml(meta);
+
+    const persistentRoot = el(stage, "tdv-persistent", "position:absolute;inset:0;z-index:3;");
+    const beatsRoot = el(stage, "tdv-beats", "position:absolute;inset:0;z-index:5;");
+    const globalRoot = el(stage, "tdv-global", "position:absolute;inset:0;pointer-events:none;z-index:20;");
+
+    // Build normalized beat schedule
+    const rawBeats = typeof filmDef.beats === "function" ? filmDef.beats(theme) : (filmDef.beats || []);
+    let cursor = 0;
+    const beats = rawBeats.map((b, idx) => {
+      const tell = b.tell || null;
+      const tellDur = tell ? (tell.dur ?? 2.8) : 0;
+      const showDur = b.showDur ?? (b.dur != null ? Math.max(0.2, b.dur - tellDur) : (tell ? 0 : 4.0));
+      const totalDur = tell ? (b.dur != null ? Math.max(b.dur, tellDur) : tellDur + showDur) : showDur;
+      const from = cursor;
+      const to = cursor + totalDur;
+      cursor = to;
+      const stopAt = b.interactive ? (b.stopAt != null ? from + b.stopAt : to - 0.15) : null;
+      return {
+        ...b,
+        index: idx,
+        id: b.id || `B${String(idx + 1).padStart(2, "0")}`,
+        label: b.label || (tell && tell.title) || `Beat ${idx + 1}`,
+        from,
+        to,
+        dur: totalDur,
+        tell,
+        tellDur,
+        showFrom: from + tellDur,
+        showDur: Math.max(0.001, totalDur - tellDur),
+        stopAt,
+        _root: null,
+        _interEl: null,
+        _stoppedOnce: false
+      };
+    });
+    const totalDuration = Math.max(0.1, cursor);
+
+    const ctx = {
+      W: STAGE_W,
+      H: STAGE_H,
+      theme,
+      meta,
+      beats,
+      duration: totalDuration,
+      kit: TDV.kit,
+      util: TDV.util,
+      globalRoot,
+      beatTime(id, offset = 0) {
+        const b = beats.find((x) => x.id === id);
+        return b ? b.from + offset : 0;
+      },
+      showTime(id, offset = 0) {
+        const b = beats.find((x) => x.id === id);
+        return b ? b.showFrom + offset : 0;
+      }
+    };
+
+    // Build persistent layers
+    const persistents = (filmDef.persistent || []).map((p) => {
+      const layer = el(persistentRoot, "tdv-layer", "position:absolute;inset:0;");
+      const state = p.build ? p.build(layer, ctx) : null;
+      return { ...p, _root: layer, _state: state };
+    });
+
+    // Build per-beat layers
+    beats.forEach((b) => {
+      const layer = el(beatsRoot, "tdv-beat-layer", "position:absolute;inset:0;visibility:hidden;opacity:0;");
+      b._root = layer;
+      if (b.build) b._state = b.build(layer, ctx, b);
+      if (b.interactive && b.buildInteractive) {
+        const slot = el(interSlot, "tdv-inter-panel", "display:none;width:100%;");
+        b._interEl = slot;
+        b.buildInteractive(slot, ctx, b);
+      }
+    });
+
+    // Optional global overlay builder (e.g. persistent footnotes)
+    const globalOverlay = filmDef.globalOverlay ? filmDef.globalOverlay(globalRoot, ctx) : null;
+
+    // Render scrubber beat markers
+    if (scrubMarkers) {
+      scrubMarkers.innerHTML = "";
+      beats.forEach((b, i) => {
+        const pct = (b.from / totalDuration) * 100;
+        const m = el(scrubMarkers, "tdv-marker", `left:${pct.toFixed(3)}%;`);
+        m.title = `${i + 1}. ${b.label}${b.interactive ? " (交互)" : ""}`;
+        if (b.interactive) m.classList.add("is-interactive");
+        m.addEventListener("click", (e) => {
+          e.stopPropagation();
+          goBeat(i, true);
+        });
+      });
+    }
+
+    // Viewport responsive scaling
+    function fitStage() {
+      const rect = viewport.getBoundingClientRect();
+      const padX = rect.width <= 780 ? 8 : 28;
+      const padY = rect.width <= 780 ? 8 : 22;
+      const availW = Math.max(240, rect.width - padX * 2);
+      const availH = Math.max(160, rect.height - padY * 2);
+      const scale = Math.min(availW / STAGE_W, availH / STAGE_H, 1.0);
+      scaler.style.width = `${Math.round(STAGE_W * scale)}px`;
+      scaler.style.height = `${Math.round(STAGE_H * scale)}px`;
+      stage.style.transformOrigin = "0 0";
+      stage.style.transform = `scale(${scale.toFixed(5)})`;
+    }
+    window.addEventListener("resize", fitStage);
+    fitStage();
+
+    // Playback state
+    const SPEEDS = [0.75, 1, 1.25, 1.5];
+    let speedIdx = 1;
+    let curT = 0;
+    let playing = false;
+    let lastTs = null;
+    let rafId = null;
+    let activeInterBeat = null;
+
+    function findBeat(t) {
+      for (let i = 0; i < beats.length; i++) {
+        if (t < beats[i].to || i === beats.length - 1) return beats[i];
+      }
+      return beats[0];
+    }
+
+    function setInteractiveUI(beat) {
+      if (activeInterBeat === beat) return;
+      activeInterBeat = beat;
+      beats.forEach((b) => {
+        if (b._interEl) b._interEl.style.display = b === beat ? "block" : "none";
+      });
+      if (beat && beat._interEl) {
+        interLayer.classList.add("active");
+        stage.classList.add("is-interactive-dim");
+      } else {
+        interLayer.classList.remove("active");
+        stage.classList.remove("is-interactive-dim");
+      }
+    }
+
+    function updatePlayBtn() {
+      if (!btnPlay) return;
+      btnPlay.textContent = playing ? "⏸ 暂停" : (curT >= totalDuration - 0.05 ? "↻ 重播" : "▶ 播放");
+      btnPlay.classList.toggle("is-playing", playing);
+    }
+
+    function seek(t, opts = {}) {
+      curT = clamp(t, 0, totalDuration);
+      const active = findBeat(curT);
+      const localT = curT - active.from;
+
+      // One-Spot Tell-Then-Show coordination
+      const inTell = Boolean(active.tell && localT < active.tellDur);
+      if (inTell) {
+        const tf = clamp(localT / 0.28);
+        const to = clamp((active.tellDur - localT) / 0.28);
+        const alpha = Math.min(tf, to);
+        tellLayer.style.opacity = alpha.toFixed(3);
+        tellLayer.style.visibility = alpha > 0.01 ? "visible" : "hidden";
+        tellCard.style.transform = `translateY(${((1 - eOutCubic(tf)) * 18).toFixed(1)}px) scale(${(0.97 + 0.03 * eOutCubic(tf)).toFixed(4)})`;
+        if (tellTag) {
+          tellTag.textContent = active.tell.tag || `${active.index + 1} / ${beats.length}`;
+          tellTag.style.display = (active.tell.tag || true) ? "inline-flex" : "none";
+        }
+        if (tellTitle) tellTitle.textContent = active.tell.title || "";
+        if (tellBody) {
+          tellBody.textContent = active.tell.body || "";
+          tellBody.style.display = active.tell.body ? "block" : "none";
+        }
+        if (tellBar) tellBar.style.width = `${(clamp(localT / active.tellDur) * 100).toFixed(1)}%`;
+        stage.style.filter = `blur(${(alpha * 7).toFixed(2)}px) brightness(${(1 - alpha * (theme.light ? 0.14 : 0.45)).toFixed(3)})`;
+      } else {
+        tellLayer.style.opacity = "0";
+        tellLayer.style.visibility = "hidden";
+        stage.style.filter = "none";
+      }
+
+      // Render persistent layers
+      persistents.forEach((p) => {
+        if (p.render) p.render(curT, active, ctx, p._state);
+      });
+
+      // Render beat layers (keep small fade overlap around boundaries if keepAlive isn't set)
+      beats.forEach((b) => {
+        const isCurrent = b === active;
+        const keepVisible = b.keepVisible && curT >= b.from && curT <= (b.keepUntil ?? totalDuration);
+        const vis = isCurrent || keepVisible;
+        if (!vis) {
+          css(b._root, { visibility: "hidden", opacity: "0" });
+          return;
+        }
+        const bLocal = curT - b.from;
+        const showT = Math.max(0, bLocal - b.tellDur);
+        const showU = clamp(showT / b.showDur);
+        const fadeIn = b.fadeIn === 0 ? 1 : clamp(bLocal / (b.fadeIn ?? 0.25));
+        const fadeOut = (keepVisible || b.index === beats.length - 1 || b.fadeOut === 0)
+          ? 1
+          : clamp((b.to - curT) / (b.fadeOut ?? 0.22));
+        const op = inTell && isCurrent ? (b.showBehindTell ? 0.35 : 0) : Math.min(fadeIn, fadeOut);
+        css(b._root, { visibility: op > 0.005 ? "visible" : "hidden", opacity: op.toFixed(3) });
+        if (b.render) b.render(showT, showU, curT, ctx, b._state, b);
+      });
+
+      if (globalOverlay && globalOverlay.render) {
+        globalOverlay.render(curT, active, ctx);
+      }
+
+      // Interactive stop panel visibility
+      if (active.interactive && active._interEl && !inTell && curT >= active.stopAt - 0.05) {
+        setInteractiveUI(active);
+      } else if (!opts.keepInteractive) {
+        setInteractiveUI(null);
+      }
+
+      // Update transport UI
+      if (scrubFill) scrubFill.style.width = `${((curT / totalDuration) * 100).toFixed(2)}%`;
+      if (timeReadout) timeReadout.textContent = `${fmtTime(curT)} / ${fmtTime(totalDuration)}`;
+      if (beatReadout) {
+        const phase = inTell ? "导语" : (active.interactive && activeInterBeat === active ? "交互" : "演示");
+        beatReadout.textContent = `${active.index + 1}/${beats.length} · ${active.label} [${phase}]`;
+      }
+      if (btnPrev) btnPrev.disabled = active.index === 0 && localT < 0.4;
+      if (btnNext) btnNext.disabled = active.index === beats.length - 1;
+      updatePlayBtn();
+    }
+
+    function tick(ts) {
+      if (!playing) return;
+      if (lastTs == null) lastTs = ts;
+      const dt = Math.min(0.08, (ts - lastTs) / 1000) * SPEEDS[speedIdx];
+      lastTs = ts;
+      const prevT = curT;
+      const nextT = curT + dt;
+
+      // Check interactive stop gate
+      if (!qaMode) {
+        const b = findBeat(nextT);
+        if (b.interactive && !b._stoppedOnce && prevT < b.stopAt && nextT >= b.stopAt) {
+          b._stoppedOnce = true;
+          playing = false;
+          lastTs = null;
+          seek(b.stopAt);
+          return;
+        }
+      }
+
+      if (nextT >= totalDuration) {
+        playing = false;
+        lastTs = null;
+        seek(totalDuration);
+        return;
+      }
+      seek(nextT);
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function play() {
+      if (curT >= totalDuration - 0.05) {
+        beats.forEach((b) => (b._stoppedOnce = false));
+        curT = 0;
+      }
+      if (activeInterBeat) {
+        const nextIdx = activeInterBeat.index + 1;
+        setInteractiveUI(null);
+        if (nextIdx < beats.length && curT >= activeInterBeat.to - 0.3) {
+          curT = beats[nextIdx].from;
+        } else {
+          curT = Math.min(totalDuration, curT + 0.08);
+        }
+      }
+      playing = true;
+      lastTs = null;
+      updatePlayBtn();
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function pause() {
+      playing = false;
+      lastTs = null;
+      if (rafId) cancelAnimationFrame(rafId);
+      updatePlayBtn();
+    }
+
+    function togglePlay() {
+      if (playing) pause();
+      else play();
+    }
+
+    function goBeat(idx, autoPlay = false) {
+      const i = clamp(idx, 0, beats.length - 1);
+      beats.forEach((b, k) => {
+        if (k >= i) b._stoppedOnce = false;
+      });
+      setInteractiveUI(null);
+      seek(beats[i].from + 0.01);
+      if (autoPlay && !playing) play();
+    }
+
+    // Event wiring
+    if (btnPlay) btnPlay.addEventListener("click", togglePlay);
+    if (btnRestart) btnRestart.addEventListener("click", () => goBeat(0, true));
+    if (btnPrev) btnPrev.addEventListener("click", () => {
+      const active = findBeat(curT);
+      const target = (curT - active.from > 1.2) ? active.index : active.index - 1;
+      goBeat(target, playing);
+    });
+    if (btnNext) btnNext.addEventListener("click", () => {
+      const active = findBeat(curT);
+      goBeat(active.index + 1, playing);
+    });
+    if (btnSpeed) btnSpeed.addEventListener("click", () => {
+      speedIdx = (speedIdx + 1) % SPEEDS.length;
+      btnSpeed.textContent = `${SPEEDS[speedIdx]}×`;
+    });
+    if (interResumeBtn) interResumeBtn.addEventListener("click", () => play());
+
+    // Scrubber drag
+    if (scrubber) {
+      let dragging = false;
+      const scrubTo = (clientX) => {
+        const r = scrubber.getBoundingClientRect();
+        const k = clamp((clientX - r.left) / Math.max(1, r.width));
+        const targetT = k * totalDuration;
+        beats.forEach((b) => { if (b.from >= targetT) b._stoppedOnce = false; });
+        seek(targetT);
+      };
+      scrubber.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        scrubber.setPointerCapture(e.pointerId);
+        pause();
+        scrubTo(e.clientX);
+      });
+      scrubber.addEventListener("pointermove", (e) => {
+        if (dragging) scrubTo(e.clientX);
+      });
+      scrubber.addEventListener("pointerup", () => { dragging = false; });
+    }
+
+    // Keyboard controls
+    window.addEventListener("keydown", (e) => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+      if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); goBeat(findBeat(curT).index + 1, playing); }
+      else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        const a = findBeat(curT);
+        goBeat(curT - a.from > 1.2 ? a.index : a.index - 1, playing);
+      }
+      else if (e.key === "r" || e.key === "R") { goBeat(0, true); }
+      else if (e.key >= "1" && e.key <= "9") {
+        const n = parseInt(e.key, 10) - 1;
+        if (n < beats.length) goBeat(n, playing);
+      }
+    });
+
+    // Touch swipe on viewport
+    let touchX = null;
+    viewport.addEventListener("touchstart", (e) => { touchX = e.changedTouches[0].screenX; }, { passive: true });
+    viewport.addEventListener("touchend", (e) => {
+      if (touchX == null) return;
+      const dx = e.changedTouches[0].screenX - touchX;
+      touchX = null;
+      if (Math.abs(dx) > 55) {
+        const a = findBeat(curT);
+        goBeat(dx < 0 ? a.index + 1 : a.index - 1, false);
+      }
+    }, { passive: true });
+
+    // QA & Layout Metrics Hook
+    function getMetrics() {
+      const sRect = stage.getBoundingClientRect();
+      const vRect = viewport.getBoundingClientRect();
+      const overflows = [];
+      const visibleEls = stage.querySelectorAll("div, span, pre");
+      visibleEls.forEach((node) => {
+        const st = getComputedStyle(node);
+        if (st.visibility === "hidden" || parseFloat(st.opacity) < 0.05) return;
+        if (node.classList.contains("tdv-decor") || node.classList.contains("tdv-beat-layer") || node.classList.contains("tdv-layer")) return;
+        if (!node.textContent || !node.textContent.trim()) return;
+        if (node.children.length > 0 && node.tagName !== "PRE") return;
+        const r = node.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return;
+        if (r.left < sRect.left - 8 || r.right > sRect.right + 8 || r.top < sRect.top - 8 || r.bottom > sRect.bottom + 8) {
+          overflows.push({
+            text: node.textContent.trim().slice(0, 32),
+            left: Math.round(r.left - sRect.left),
+            right: Math.round(r.right - sRect.right),
+            top: Math.round(r.top - sRect.top),
+            bottom: Math.round(r.bottom - sRect.bottom)
+          });
+        }
+      });
+      return {
+        t: Number(curT.toFixed(3)),
+        duration: Number(totalDuration.toFixed(3)),
+        viewport: { w: Math.round(vRect.width), h: Math.round(vRect.height) },
+        stage: { w: Math.round(sRect.width), h: Math.round(sRect.height) },
+        overflows: overflows.slice(0, 12)
+      };
+    }
+
+    window.__stage = {
+      seek: (t) => { pause(); seek(t); },
+      play,
+      pause,
+      goBeat,
+      duration: totalDuration,
+      theme: theme.key,
+      beats: beats.map((b) => ({
+        id: b.id,
+        label: b.label,
+        from: Number(b.from.toFixed(3)),
+        to: Number(b.to.toFixed(3)),
+        tellDur: Number(b.tellDur.toFixed(3)),
+        showFrom: Number(b.showFrom.toFixed(3)),
+        interactive: Boolean(b.interactive)
+      })),
+      getMetrics
+    };
+
+    // Initial render & autoplay (unless ?qa=1 or autoplay:false)
+    seek(0);
+    if (!qaMode && filmDef.autoplay !== false) {
+      setTimeout(() => play(), 180);
+    }
+    return window.__stage;
+  };
+})(window);
+
+  </script>
+  <script>
+/* tech-design-visualizer · tech-kit.js
+ * Pure-function visual primitives for 1600x900 logical stage.
+ * Adapted from vibe-knowledge/kit/know.js + engineering-specific visualizers (flowGraph, waterfall, codeEvidence, isoStack).
+ * Rule: build once, update(t, ...) deterministically on every seek(t) without relying on previous frame state.
+ */
+(function (G) {
+  const TDV = (G.TDV = G.TDV || {});
+  const U = TDV.util;
+  const { clamp, lerp, inv, eOutCubic, eInOutCubic, eOutQuint, spring, rng, el, css, svgEl } = U;
+
+  const W = 1600;
+  const H = 900;
+
+  function fadeIO(t, a, b, fi = 0.35, fo = 0.3) {
+    const fin = fi <= 0 ? (t >= a ? 1 : 0) : clamp((t - a) / fi);
+    const fout = b == null ? 1 : (fo <= 0 ? (t < b ? 1 : 0) : 1 - clamp((t - (b - fo)) / fo));
+    return fin * fout;
+  }
+
+  // ── 1. ask: Cold-open hook question / closing callback question ────────────
+  function ask(parent, { tag = "", question = "", sub = "", y = null, size = 64, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const box = el(
+      parent,
+      "tdv-abs",
+      `left:0;top:0;width:1600px;height:900px;display:flex;flex-direction:column;align-items:center;justify-content:${y != null ? "flex-start" : "center"};${y != null ? `padding-top:${y}px;` : ""}padding-left:140px;padding-right:140px;gap:24px;text-align:center;pointer-events:none;`
+    );
+    const tg = tag
+      ? el(box, "", `font-family:${th.fontMono};font-size:22px;font-weight:700;letter-spacing:6px;text-transform:uppercase;color:${th.accent};`, tag)
+      : null;
+    const qq = el(box, "", `font-family:${th.fontDisplay};font-size:${size}px;line-height:1.34;font-weight:900;color:${th.ink};max-width:1320px;`, question);
+    const sb = sub
+      ? el(box, "", `font-family:${th.fontBody};font-size:26px;line-height:1.55;color:${th.dim};max-width:1160px;margin-top:4px;`, sub)
+      : null;
+    return {
+      box,
+      update(t, at = 0, out = null) {
+        const k = eOutCubic(clamp((t - at) / 0.45));
+        const ko = out == null ? 0 : clamp((t - out) / 0.28);
+        const a = k * (1 - ko);
+        css(box, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+        css(qq, { transform: `translateY(${((1 - k) * 26).toFixed(1)}px)`, filter: `blur(${((1 - k) * 6).toFixed(2)}px)` });
+        if (tg) css(tg, { opacity: clamp((t - at - 0.12) / 0.35).toFixed(3) });
+        if (sb) css(sb, { opacity: clamp((t - at - 0.35) / 0.4).toFixed(3) });
+      }
+    };
+  }
+
+  // ── 2. titleCard: Delayed title reveal with expanding accent rule ──────────
+  function titleCard(parent, { eyebrow = "", title = "", sub = "", theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const box = el(
+      parent,
+      "tdv-abs",
+      "left:0;top:0;width:1600px;height:900px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 140px;gap:22px;text-align:center;pointer-events:none;"
+    );
+    const eb = eyebrow
+      ? el(box, "", `font-family:${th.fontMono};font-size:22px;font-weight:700;letter-spacing:8px;color:${th.dim};text-transform:uppercase;`, eyebrow)
+      : null;
+    const line = el(box, "", `width:200px;height:3px;background:${th.accent};transform-origin:50% 50%;`);
+    const t1 = el(box, "", `font-family:${th.fontDisplay};font-size:80px;line-height:1.22;font-weight:900;color:${th.ink};letter-spacing:3px;max-width:1320px;`, title);
+    const sb = sub
+      ? el(box, "", `font-family:${th.fontBody};font-size:28px;color:${th.dim};line-height:1.5;max-width:1160px;`, sub)
+      : null;
+    return {
+      box,
+      update(t, at = 0, out = null) {
+        const a = fadeIO(t, at, out, 0.38, 0.32);
+        const k1 = eOutCubic(clamp((t - at - 0.08) / 0.55));
+        const k2 = eOutCubic(clamp((t - at - 0.16) / 0.5));
+        css(box, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+        css(line, { transform: `scaleX(${k1.toFixed(3)})` });
+        css(t1, { filter: `blur(${((1 - k2) * 8).toFixed(2)}px)`, transform: `scale(${(1 + (1 - k2) * 0.05).toFixed(4)})` });
+        if (eb) css(eb, { opacity: clamp((t - at) / 0.35).toFixed(3) });
+        if (sb) css(sb, { opacity: clamp((t - at - 0.35) / 0.4).toFixed(3) });
+      }
+    };
+  }
+
+  // ── 3. chapter: Top-left chapter badge ("01 · 根因追踪 ROOT CAUSE") ─────────
+  function chapter(parent, { n = 1, cn = "", en = "", x = 76, y = 52, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const c = el(parent, "tdv-abs", `left:${x}px;top:${y}px;white-space:nowrap;display:flex;align-items:baseline;gap:14px;pointer-events:none;z-index:12;`);
+    el(c, "", `font-family:${th.fontMono};font-size:20px;font-weight:800;color:${th.accent};letter-spacing:3px;`, String(n).padStart(2, "0"));
+    el(c, "", `font-family:${th.fontDisplay};font-size:24px;font-weight:800;color:${th.ink};letter-spacing:2px;`, cn);
+    if (en) el(c, "", `font-family:${th.fontMono};font-size:15px;color:${th.dim};letter-spacing:3px;text-transform:uppercase;`, en);
+    return {
+      c,
+      update(t, at = 0, out = null) {
+        const a = fadeIO(t, at, out, 0.3, 0.25);
+        const dx = (1 - eOutCubic(clamp((t - at) / 0.38))) * -18;
+        css(c, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden", transform: `translateX(${dx.toFixed(1)}px)` });
+      }
+    };
+  }
+
+  // ── 4. keyword: High-impact short keyword (word budget <= 8-10 chars) ──────
+  function keyword(parent, text, { x = 800, y = 360, size = 96, color, sub = "", subColor, align = "center", glow = "", gradient = "", theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.ink;
+    const scol = subColor || th.dim;
+    const pos = align === "center" ? `left:${x - 680}px;width:1360px;text-align:center;` : `left:${x}px;`;
+    const gradCss = gradient ? `background:${gradient};-webkit-background-clip:text;-webkit-text-fill-color:transparent;` : `color:${col};`;
+    const k = el(parent, "tdv-abs", `${pos}top:${y}px;font-family:${th.fontDisplay};font-size:${size}px;line-height:1.15;font-weight:900;white-space:nowrap;letter-spacing:${size > 72 ? 4 : 1.5}px;${gradCss}${glow ? `text-shadow:0 0 36px ${glow};` : ""}pointer-events:none;`, text);
+    const s = sub
+      ? el(parent, "tdv-abs", `${pos}top:${Math.round(y + size * 1.24)}px;font-family:${th.fontBody};font-size:${Math.max(20, Math.round(size * 0.28))}px;color:${scol};white-space:nowrap;letter-spacing:2px;pointer-events:none;`, sub)
+      : null;
+    return {
+      k, s,
+      update(t, at = 0, out = null, o = {}) {
+        const { scale = 0.08, blur = 8, dy = 14 } = o;
+        const kk = eOutCubic(clamp((t - at) / 0.35));
+        const ko = out == null ? 0 : clamp((t - out) / 0.25);
+        const a = kk * (1 - ko);
+        css(k, {
+          opacity: a.toFixed(3),
+          visibility: a > 0.005 ? "visible" : "hidden",
+          transform: `translateY(${((1 - kk) * dy).toFixed(1)}px) scale(${(1 + (1 - kk) * scale).toFixed(4)})`,
+          filter: `blur(${((1 - kk) * blur + ko * 6).toFixed(2)}px)`
+        });
+        if (s) {
+          const ks = eOutCubic(clamp((t - at - 0.2) / 0.35)) * (1 - ko);
+          css(s, { opacity: ks.toFixed(3), visibility: ks > 0.005 ? "visible" : "hidden" });
+        }
+      }
+    };
+  }
+
+  // ── 5. stamp: Impact verdict stamp (1.6x -> 1.0x snap) ─────────────────────
+  function stamp(parent, text, { x = 800, y = 390, size = 84, color, rot = -7, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.danger;
+    const s = el(
+      parent,
+      "tdv-abs",
+      `left:${x - 420}px;width:840px;top:${y}px;text-align:center;font-family:${th.fontDisplay};font-size:${size}px;font-weight:900;color:${col};letter-spacing:8px;pointer-events:none;z-index:15;`,
+      `<span style="display:inline-block;border:5px solid ${col};border-radius:10px;padding:6px 24px;transform:rotate(${rot}deg);background:${th.light ? "rgba(255,255,255,0.82)" : "rgba(0,0,0,0.42)"};">${text}</span>`
+    );
+    return {
+      s,
+      update(t, at = 0, out = null) {
+        const dt = t - at;
+        const a = clamp(dt / 0.07) * (out == null ? 1 : 1 - clamp((t - out) / 0.25));
+        const sc = dt < 0 ? 1.6 : lerp(1.6, 1, eOutCubic(clamp(dt / 0.18)));
+        css(s, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden", transform: `scale(${sc.toFixed(3)})` });
+      }
+    };
+  }
+
+  // ── 6. counter: Eased or exact-step numeric readout ────────────────────────
+  function counter(parent, { x = 800, y = 350, size = 128, label = "", prefix = "", suffix = "", color, labelColor, align = "center", decimals = 0, exactSteps = false, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.accent;
+    const lcol = labelColor || th.dim;
+    const pos = align === "center" ? `left:${x - 560}px;width:1120px;text-align:center;` : `left:${x}px;`;
+    const lab = label
+      ? el(parent, "tdv-abs", `${pos}top:${y - 44}px;font-family:${th.fontBody};font-size:26px;font-weight:700;color:${lcol};letter-spacing:3px;pointer-events:none;`, label)
+      : null;
+    const n = el(parent, "tdv-abs", `${pos}top:${y}px;font-family:${th.fontMono};font-variant-numeric:tabular-nums;font-size:${size}px;line-height:1;font-weight:800;color:${col};white-space:nowrap;pointer-events:none;`);
+    return {
+      lab, n,
+      update(t, keys, o = {}) {
+        const { out = null } = o;
+        let v = keys[0][1];
+        for (let i = 1; i < keys.length; i++) {
+          if (t >= keys[i - 1][0]) {
+            if (exactSteps) {
+              v = t >= keys[i][0] ? keys[i][1] : keys[i - 1][1];
+            } else {
+              const span = Math.max(0.2, Math.min(1.1, keys[i][0] - keys[i - 1][0]));
+              v = lerp(keys[i - 1][1], keys[i][1], eOutQuint(clamp((t - keys[i - 1][0]) / span)));
+            }
+          }
+        }
+        const txt = prefix + v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
+        if (n.textContent !== txt) n.textContent = txt;
+        const a = clamp((t - keys[0][0]) / 0.28) * (out == null ? 1 : 1 - clamp((t - out) / 0.25));
+        css(n, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+        if (lab) css(lab, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+      }
+    };
+  }
+
+  // ── 7. foot / foots: Bottom evidence & assumption footnote ─────────────────
+  function foot(parent, { color, y = 846, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.dim;
+    const n = el(parent, "tdv-abs", `left:90px;width:1420px;top:${y}px;text-align:center;font-family:${th.fontMono};font-size:16px;line-height:22px;color:${col};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:25;pointer-events:none;opacity:0;visibility:hidden;`);
+    return {
+      n,
+      show(t, at, out, text) {
+        if (t < at || t >= out) return false;
+        if (n.textContent !== text) n.textContent = text;
+        const a = fadeIO(t, at, out, 0.25, 0.22);
+        css(n, { opacity: a.toFixed(3), visibility: "visible" });
+        return true;
+      },
+      hide() { css(n, { opacity: "0", visibility: "hidden" }); }
+    };
+  }
+  function foots(f, t, list) {
+    for (const [a, b, s] of list) if (f.show(t, a, b, s)) return;
+    f.hide();
+  }
+
+  // ── 8. choice: RFC / Trade-off decision cards (animated + optional click) ──
+  function choice(parent, options, { y = 520, w = 360, h = 156, gap = 56, colors, theme, onPick } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const cols = colors || [th.accent, th.danger, th.success];
+    const total = options.length * w + (options.length - 1) * gap;
+    const x0 = Math.round(W / 2 - total / 2);
+    let userPicked = -1;
+    const bs = options.map(([main, sub], i) => {
+      const c = cols[i % cols.length];
+      const b = el(
+        parent,
+        "tdv-abs",
+        `left:${x0 + i * (w + gap)}px;top:${y}px;width:${w}px;height:${h}px;border-radius:16px;background:${th.surfaceSolid};border:2.5px solid ${c};box-shadow:0 16px 42px rgba(0,0,0,0.28);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;text-align:center;cursor:${onPick ? "pointer" : "default"};`,
+        `<div style="font-family:${th.fontDisplay};font-size:36px;font-weight:900;color:${c};letter-spacing:2px;">${main}</div>${sub ? `<div style="font-family:${th.fontBody};font-size:18px;color:${th.dim};margin-top:8px;line-height:1.4;">${sub}</div>` : ""}`
+      );
+      if (onPick) {
+        b.addEventListener("click", () => { userPicked = i; onPick(i, options[i]); });
+      }
+      return b;
+    });
+    return {
+      bs,
+      update(t, at = 0, o = {}) {
+        const { pick = -1, pickAt = Infinity, out = null } = o;
+        const activePick = userPicked >= 0 ? userPicked : (t >= pickAt ? pick : -1);
+        bs.forEach((b, i) => {
+          const k = spring(t - at - i * 0.14, 2.3, 0.56);
+          const ko = out == null ? 0 : clamp((t - out) / 0.25);
+          const picked = activePick === i;
+          const dim = activePick >= 0 && activePick !== i;
+          const a = clamp(k) * (1 - ko) * (dim ? 0.34 : 1);
+          css(b, {
+            opacity: a.toFixed(3),
+            visibility: t >= at && ko < 1 ? "visible" : "hidden",
+            transform: `translateY(${((1 - clamp(k)) * 34).toFixed(1)}px) scale(${(picked ? 1.06 : 1).toFixed(3)})`
+          });
+        });
+      }
+    };
+  }
+
+  // ── 9. trail: Glowing main-line path traversing nodes ──────────────────────
+  function trail(parent, { pts, labels = [], color, width = 5, nodeR = 13, labelSize = 24, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.accent;
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, parent);
+    svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;";
+    let d = `M${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], mx = (x0 + x1) / 2;
+      d += ` C${mx} ${y0} ${mx} ${y1} ${x1} ${y1}`;
+    }
+    const glow = svgEl("path", { d, fill: "none", stroke: col, "stroke-width": width * 3.8, "stroke-linecap": "round", opacity: 0.22 }, svg);
+    const p = svgEl("path", { d, fill: "none", stroke: col, "stroke-width": width, "stroke-linecap": "round" }, svg);
+    const L = p.getTotalLength();
+    const at = pts.map(([x, y]) => {
+      let best = 0, bd = 1e12;
+      for (let s = 0; s <= L; s += 4) {
+        const q = p.getPointAtLength(s);
+        const dd = (q.x - x) ** 2 + (q.y - y) ** 2;
+        if (dd < bd) { bd = dd; best = s; }
+      }
+      return best / Math.max(1, L);
+    });
+    const head = el(parent, "tdv-abs", `width:${nodeR * 3}px;height:${nodeR * 3}px;border-radius:50%;background:radial-gradient(circle,#fff 0,${col} 40%,transparent 72%);margin:-${nodeR * 1.5}px 0 0 -${nodeR * 1.5}px;pointer-events:none;`);
+    const nodes = pts.map(([x, y], i) => {
+      const n = el(parent, "tdv-abs", `left:${x - nodeR}px;top:${y - nodeR}px;width:${nodeR * 2}px;height:${nodeR * 2}px;border-radius:50%;border:3px solid ${col};background:${th.bg};pointer-events:none;`);
+      const lb = labels[i]
+        ? el(parent, "tdv-abs", `left:${x - 160}px;width:320px;text-align:center;top:${y + (i % 2 ? -nodeR - labelSize - 22 : nodeR + 14)}px;font-family:${th.fontDisplay};font-size:${labelSize}px;font-weight:800;color:${th.ink};white-space:nowrap;pointer-events:none;`, labels[i])
+        : null;
+      return { n, lb };
+    });
+    return {
+      svg, nodes, at,
+      update(t, t0, t1, o = {}) {
+        const k = (o.ease || eInOutCubic)(inv(t, t0, t1));
+        for (const q of [p, glow]) {
+          q.style.strokeDasharray = `${L}`;
+          q.style.strokeDashoffset = String(L * (1 - k));
+        }
+        const h = p.getPointAtLength(L * k);
+        css(head, { left: `${h.x.toFixed(1)}px`, top: `${h.y.toFixed(1)}px`, opacity: k > 0.005 && k < 0.995 ? "1" : "0" });
+        nodes.forEach(({ n, lb }, i) => {
+          const on = k >= at[i] - 0.005;
+          css(n, { background: on ? col : th.bg, boxShadow: on ? `0 0 22px ${col}` : "none", opacity: k > 0 || i === 0 ? "1" : "0.35" });
+          if (lb) css(lb, { opacity: on ? "1" : "0", transform: `translateY(${on ? 0 : 10}px)` });
+        });
+        return k;
+      }
+    };
+  }
+
+  // ── 10. cutaway: Progressive Blueprint / Architecture SVG draw-on ──────────
+  function cutaway(parent, { x = 250, y = 140, w = 1100, h = 620, lines = [], blocks = [], labels = [], labelSize = 24, step = 0.12, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const d = el(parent, "tdv-abs", `left:${x}px;top:${y}px;width:${w}px;height:${h}px;pointer-events:none;`);
+    d.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" stroke-linecap="round" stroke-linejoin="round">` +
+      lines.map((l) => `<path class="q" d="${l.d}" stroke="${l.color || th.ink}" stroke-width="${l.width || 3}" ${l.dash ? `stroke-dasharray="${l.dash}"` : ""}/>`).join("") +
+      blocks.map((b) => `<rect class="b" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.r ?? 8}" fill="${b.fill || "rgba(96,165,250,0.16)"}" stroke="${b.stroke || th.accent}" stroke-width="${b.width || 2}"/>`).join("") +
+      `</svg>`;
+    const L = labels.map(([txt, lx, ly, c]) => el(d, "tdv-abs", `left:${lx}px;top:${ly}px;font-family:${th.fontMono};font-size:${labelSize}px;font-weight:700;color:${c || th.ink};white-space:nowrap;`, txt));
+    const Q = [...d.querySelectorAll(".q")];
+    const B = [...d.querySelectorAll(".b")];
+    Q.forEach((p) => {
+      const n = p.getTotalLength();
+      if (!p.getAttribute("stroke-dasharray")) p.style.strokeDasharray = `${n} ${n}`;
+      p.dataset.L = n;
+    });
+    return {
+      d,
+      update(t, at = 0, out = null) {
+        const a = fadeIO(t, at - 0.05, out, 0.2, 0.25);
+        css(d, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+        Q.forEach((p, i) => {
+          const k = eInOutCubic(clamp((t - at - i * step) / 0.5));
+          if (p.getAttribute("stroke-dasharray")) {
+            p.style.opacity = k.toFixed(3);
+          } else {
+            p.style.strokeDashoffset = String(Number(p.dataset.L) * (1 - k));
+          }
+        });
+        B.forEach((r, i) => css(r, { opacity: clamp((t - at - 0.55 - i * 0.07) / 0.22).toFixed(3) }));
+        L.forEach((n, i) => css(n, { opacity: clamp((t - at - 0.45 - i * 0.22) / 0.25).toFixed(3) }));
+      }
+    };
+  }
+
+  // ── 11. tokens: Queue / Rate-limit / Cache block array with drop/melt ──────
+  function tokens(parent, { x = 320, y = 400, n = 8, cols = 8, size = 64, gap = 16, fill, border, stagger = 0.25, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const f = fill || th.accent;
+    const bd = border || th.ink;
+    const bs = [...Array(n)].map((_, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      return el(
+        parent,
+        "tdv-abs",
+        `left:${x + col * (size + gap)}px;top:${y + row * (size + gap)}px;width:${size}px;height:${size}px;border-radius:10px;background:${f};border:2px solid ${bd};box-shadow:0 8px 20px rgba(0,0,0,0.22);pointer-events:none;`
+      );
+    });
+    return {
+      bs,
+      update(t, at = 0, meltAt = null, keep = n, out = null) {
+        const ko = out == null ? 0 : clamp((t - out) / 0.25);
+        bs.forEach((b, i) => {
+          const k = eOutCubic(clamp((t - at - i * 0.06) / 0.26));
+          const m = meltAt != null && i >= keep ? clamp((t - meltAt - (n - 1 - i) * stagger) / 0.45) : 0;
+          const a = k * (1 - m * 0.78) * (1 - ko);
+          css(b, {
+            opacity: a.toFixed(3),
+            visibility: k * (1 - ko) > 0.005 ? "visible" : "hidden",
+            transform: `scale(${(lerp(0.55, 1, k) * (1 - m * 0.32)).toFixed(3)})`,
+            background: m > 0.45 ? "transparent" : f,
+            borderStyle: m > 0.45 ? "dashed" : "solid"
+          });
+        });
+      }
+    };
+  }
+
+  // ── 12. marker: Highlighter sweep over code/log/doc lines ──────────────────
+  function marker(parent, { x, y, w, h, color = "rgba(255,214,0,0.48)", skew = -6 }) {
+    const b = el(parent, "tdv-abs", `left:${x}px;top:${y}px;width:${w}px;height:${h}px;background:${color};transform-origin:0 50%;transform:skewX(${skew}deg) scaleX(0);border-radius:4px;pointer-events:none;z-index:8;`);
+    return {
+      b,
+      update(t, at = 0, dur = 0.35, out = null) {
+        const k = eOutCubic(clamp((t - at) / dur));
+        const a = out == null ? 1 : 1 - clamp((t - out) / 0.25);
+        css(b, { transform: `skewX(${skew}deg) scaleX(${k.toFixed(4)})`, opacity: a.toFixed(3), visibility: k > 0 && a > 0 ? "visible" : "hidden" });
+      }
+    };
+  }
+
+  // ── 13. ring: Hand-drawn ellipse stroke-on (Investigation / Chalk) ─────────
+  function ring(parent, { cx, cy, rx, ry, color = "#FF3B30", width = 5, seed = 3 }) {
+    const R = rng(seed), pts = [];
+    for (let i = 0; i <= 64; i++) {
+      const a = -0.6 + (i / 64) * Math.PI * 2.15;
+      const j = 1 + (R() - 0.5) * 0.06;
+      pts.push([cx + Math.cos(a) * rx * j, cy + Math.sin(a) * ry * j]);
+    }
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, parent);
+    svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:12;";
+    const p = svgEl("path", {
+      d: "M" + pts.map((q) => q.map((v) => v.toFixed(1)).join(" ")).join(" L"),
+      fill: "none",
+      stroke: color,
+      "stroke-width": width,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    }, svg);
+    const L = p.getTotalLength();
+    p.style.strokeDasharray = `${L}`;
+    return {
+      svg,
+      update(t, at = 0, dur = 0.5, out = null) {
+        const k = eInOutCubic(clamp((t - at) / dur));
+        const a = out == null ? 1 : 1 - clamp((t - out) / 0.25);
+        p.style.strokeDashoffset = String(L * (1 - k));
+        css(svg, { opacity: (k > 0 ? a : 0).toFixed(3) });
+      }
+    };
+  }
+
+  // ── 14. focus: Smooth multi-keyframe camera pan & zoom ─────────────────────
+  function focus(box, t, keys, opts = {}) {
+    const w = opts.W || W;
+    const h = opts.H || H;
+    let cur = keys[0][1];
+    for (let i = 1; i < keys.length; i++) {
+      if (t >= keys[i - 1][0]) {
+        const [ta, A] = keys[i - 1], [tb, Bk] = keys[i];
+        const k = eInOutCubic(clamp((t - ta) / Math.max(0.01, tb - ta)));
+        cur = { x: lerp(A.x, Bk.x, k), y: lerp(A.y, Bk.y, k), s: lerp(A.s, Bk.s, k) };
+      }
+    }
+    css(box, {
+      transformOrigin: "0 0",
+      transform: `translate(${(w / 2 - cur.x * cur.s).toFixed(2)}px,${(h / 2 - cur.y * cur.s).toFixed(2)}px) scale(${cur.s.toFixed(4)})`
+    });
+  }
+
+  // ── 15. bars: Staggered metric comparison bars ─────────────────────────────
+  function bars(parent, { x = 280, y = 210, w = 1040, h = 460, values = [], labels = [], colors = [], max = null, fmt = (v) => String(v), gap = 0.3, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const box = el(parent, "tdv-abs", `left:${x}px;top:${y}px;width:${w}px;height:${h}px;pointer-events:none;`);
+    const m = max ?? Math.max(...values, 1);
+    const bw = w / Math.max(1, values.length);
+    const cols = values.map((v, i) => {
+      const col = colors[i] || th.accent;
+      const barH = Math.max(8, (v / m) * (h - 70));
+      const b = el(box, "tdv-abs", `left:${i * bw + bw * gap / 2}px;bottom:0;width:${bw * (1 - gap)}px;height:${barH}px;background:${col};border-radius:10px 10px 0 0;transform-origin:50% 100%;`);
+      const vl = el(box, "tdv-abs", `left:${i * bw}px;width:${bw}px;text-align:center;bottom:${barH + 12}px;font-family:${th.fontMono};font-size:24px;font-weight:800;color:${th.ink};`, fmt(v));
+      const lb = el(box, "tdv-abs", `left:${i * bw}px;width:${bw}px;text-align:center;top:${h + 16}px;font-family:${th.fontBody};font-size:24px;font-weight:700;color:${th.dim};`, labels[i] ?? "");
+      return { b, vl, lb };
+    });
+    return {
+      box, cols,
+      update(t, t0, t1, o = {}) {
+        const { hl = -1, out = null } = o;
+        const ko = out == null ? 0 : clamp((t - out) / 0.28);
+        const vis = t >= t0 - 0.15 && ko < 1;
+        css(box, { opacity: String((vis ? 1 : 0) * (1 - ko)), visibility: vis ? "visible" : "hidden" });
+        cols.forEach(({ b, vl }, i) => {
+          const span = Math.max(0.25, t1 - t0);
+          const k = eOutCubic(clamp((t - t0 - (i / cols.length) * span * 0.45) / Math.max(0.25, span * 0.5)));
+          css(b, { transform: `scaleY(${k.toFixed(4)})`, opacity: hl >= 0 && hl !== i ? "0.28" : "1" });
+          css(vl, { opacity: k > 0.85 ? "1" : "0" });
+        });
+      }
+    };
+  }
+
+  // ── 16. spread: High-concurrency fan-out / burst particle canvas ───────────
+  function spread(parent, { cx = 800, cy = 450, n = 140, seed = 7, area = [220, 140, 1380, 760], color, r = 4.5, targets = null, theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const col = color || th.accent;
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    cv.style.cssText = `position:absolute;left:0;top:0;width:${W}px;height:${H}px;pointer-events:none;`;
+    parent.appendChild(cv);
+    const g = cv.getContext("2d");
+    const R = rng(seed);
+    const tg = targets || Array.from({ length: n }, () => [lerp(area[0], area[2], R()), lerp(area[1], area[3], R())]);
+    const dl = tg.map(() => R() * 0.35);
+    return {
+      cv, tg,
+      update(t, t0, t1, o = {}) {
+        const { back = 0, alpha = 1 } = o;
+        g.clearRect(0, 0, W, H);
+        if (alpha <= 0.005) return;
+        g.globalAlpha = alpha;
+        g.fillStyle = col;
+        g.shadowColor = col;
+        g.shadowBlur = 10;
+        const u = inv(t, t0, t1);
+        tg.forEach(([x, y], i) => {
+          const k = eOutCubic(clamp((u - dl[i]) / 0.65)) * (1 - back);
+          if (k <= 0.001 && back === 0) return;
+          g.beginPath();
+          g.arc(lerp(cx, x, k), lerp(cy, y, k), r, 0, Math.PI * 2);
+          g.fill();
+        });
+        g.globalAlpha = 1;
+        g.shadowBlur = 0;
+      }
+    };
+  }
+
+  // ── 17. flowGraph: Multi-hop call chain, packet fly, bypass state morph ────
+  function flowGraph(parent, { nodes = [], edges = [], theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const wrap = el(parent, "tdv-abs", `left:0;top:0;width:${W}px;height:${H}px;`);
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, wrap);
+    svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:2;";
+
+    const nodeMap = {};
+    const nodeEls = {};
+    nodes.forEach((n) => {
+      nodeMap[n.id] = n;
+      const w = n.w || 210;
+      const h = n.h || 96;
+      const d = el(
+        wrap,
+        "tdv-abs tdv-flow-node",
+        `left:${n.x - w / 2}px;top:${n.y - h / 2}px;width:${w}px;min-height:${h}px;padding:14px 18px;border-radius:14px;background:${th.surfaceSolid};border:2px solid ${th.border};box-shadow:0 12px 32px rgba(0,0,0,0.22);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;z-index:4;transition:border-color 0.2s;`
+      );
+      const badge = el(d, "", `font-family:${th.fontMono};font-size:12px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:${th.accent};margin-bottom:5px;`, n.badge || "");
+      const title = el(d, "", `font-family:${th.fontDisplay};font-size:21px;font-weight:800;color:${th.ink};line-height:1.25;`, n.label || n.id);
+      const status = el(d, "", `font-family:${th.fontMono};font-size:13px;font-weight:700;margin-top:6px;padding:2px 10px;border-radius:999px;display:none;`);
+      nodeEls[n.id] = { d, badge, title, status, cfg: n };
+    });
+
+    const edgeEls = {};
+    edges.forEach((e, idx) => {
+      const id = e.id || `${e.from}->${e.to}#${idx}`;
+      const a = nodeMap[e.from], b = nodeMap[e.to];
+      if (!a || !b) return;
+      const mx = (a.x + b.x) / 2 + (e.curveX || 0);
+      const my = (a.y + b.y) / 2 + (e.curveY || 0);
+      const pathD = `M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`;
+      const strokeColor = e.kind === "error" || e.kind === "bypass" ? th.danger : (e.kind === "async" ? th.amber : (e.kind === "success" ? th.success : th.accent));
+      const base = svgEl("path", {
+        d: pathD,
+        fill: "none",
+        stroke: th.line,
+        "stroke-width": 2.5,
+        "stroke-dasharray": e.kind === "async" || e.kind === "bypass" ? "9 7" : "none",
+        opacity: 0.22
+      }, svg);
+      const active = svgEl("path", {
+        d: pathD,
+        fill: "none",
+        stroke: strokeColor,
+        "stroke-width": 4.5,
+        "stroke-linecap": "round",
+        "stroke-dasharray": e.kind === "async" || e.kind === "bypass" ? "10 8" : "none",
+        opacity: 0
+      }, svg);
+      const len = active.getTotalLength();
+      if (e.kind !== "async" && e.kind !== "bypass") {
+        active.style.strokeDasharray = `${len}`;
+      }
+      const pkt = el(wrap, "tdv-abs", `width:18px;height:18px;border-radius:50%;background:${strokeColor};box-shadow:0 0 0 8px ${strokeColor}33, 0 0 22px ${strokeColor};margin:-9px 0 0 -9px;z-index:7;pointer-events:none;opacity:0;`);
+      const midPt = active.getPointAtLength(len * 0.5);
+      const pill = e.label
+        ? el(wrap, "tdv-abs", `left:${midPt.x}px;top:${midPt.y - 24}px;transform:translate(-50%,-50%);padding:4px 12px;border-radius:999px;background:${th.surfaceSolid};border:1.5px solid ${strokeColor};font-family:${th.fontMono};font-size:15px;font-weight:700;color:${strokeColor};white-space:nowrap;z-index:8;pointer-events:none;opacity:0;box-shadow:0 6px 18px rgba(0,0,0,0.22);`, e.label)
+        : null;
+      edgeEls[id] = { base, active, pkt, pill, len, strokeColor, cfg: e };
+    });
+
+    // update(state):
+    //   nodes: { [id]: { opacity, scale, state: "normal"|"active"|"error"|"success"|"dim"|"hidden", tag } }
+    //   edges: { [id]: { draw: 0..1, packet: 0..1|null, opacity, showLabel: bool, baseOpacity } }
+    return {
+      wrap,
+      nodes: nodeEls,
+      edges: edgeEls,
+      update(state = {}) {
+        const ns = state.nodes || {};
+        const es = state.edges || {};
+        Object.keys(nodeEls).forEach((id) => {
+          const item = nodeEls[id];
+          const st = ns[id] || { state: "normal" };
+          const mode = st.state || "normal";
+          const borderCol = mode === "error" ? th.danger : (mode === "success" ? th.success : (mode === "active" ? th.accent : th.border));
+          const op = st.opacity != null ? st.opacity : (mode === "hidden" ? 0 : (mode === "dim" ? 0.2 : 1));
+          const sc = st.scale != null ? st.scale : (mode === "active" || mode === "error" ? 1.06 : 1);
+          const shadow = mode === "active" || mode === "error" || mode === "success"
+            ? `0 0 0 4px ${borderCol}33, 0 14px 36px rgba(0,0,0,0.32)`
+            : "0 10px 26px rgba(0,0,0,0.2)";
+          css(item.d, {
+            opacity: op.toFixed(3),
+            visibility: op > 0.01 ? "visible" : "hidden",
+            transform: `scale(${sc.toFixed(4)})`,
+            borderColor: borderCol,
+            borderStyle: mode === "error" ? "dashed" : "solid",
+            boxShadow: shadow
+          });
+          if (st.tag) {
+            item.status.style.display = "inline-block";
+            item.status.textContent = st.tag;
+            item.status.style.color = borderCol;
+            item.status.style.background = `${borderCol}22`;
+          } else {
+            item.status.style.display = "none";
+          }
+        });
+
+        Object.keys(edgeEls).forEach((id) => {
+          const item = edgeEls[id];
+          const st = es[id] || {};
+          const draw = clamp(st.draw ?? 0);
+          const baseOp = st.baseOpacity ?? 0.16;
+          item.base.setAttribute("opacity", String(baseOp));
+          const actOp = st.opacity != null ? st.opacity : (draw > 0.005 ? 1 : 0);
+          item.active.setAttribute("opacity", String(actOp));
+          if (item.cfg.kind !== "async" && item.cfg.kind !== "bypass") {
+            item.active.style.strokeDashoffset = String(item.len * (1 - draw));
+          }
+          if (st.packet != null && st.packet >= 0 && st.packet <= 1) {
+            const pt = item.active.getPointAtLength(item.len * clamp(st.packet));
+            css(item.pkt, { left: `${pt.x.toFixed(1)}px`, top: `${pt.y.toFixed(1)}px`, opacity: "1" });
+          } else {
+            css(item.pkt, { opacity: "0" });
+          }
+          if (item.pill) {
+            const showLb = st.showLabel != null ? st.showLabel : draw > 0.55;
+            css(item.pill, { opacity: showLb ? "1" : "0" });
+          }
+        });
+      }
+    };
+  }
+
+  // ── 18. waterfall: Latency & Concurrency Swimlane Timeline ─────────────────
+  function waterfall(parent, { x = 180, y = 200, w = 1240, rowH = 58, gap = 18, totalMs = 200, rows = [], theme } = {}) {
+    const th = theme || TDV.getTheme("blueprint");
+    const totalH = rows.length * (rowH + gap) + 46;
+    const box = el(parent, "tdv-abs", `left:${x}px;top:${y}px;width:${w}px;height:${totalH}px;`);
+    const labelW = 240;
+    const trackW = w - labelW - 20;
+
+    // Axis ticks
+    const axis = el(box, "tdv-abs", `left:${labelW}px;top:0;width:${trackW}px;height:30px;border-bottom:1px solid ${th.border};`);
+    [0, 0.25, 0.5, 0.75, 1].forEach((f) => {
+      el(axis, "tdv-abs", `left:${(f * 100).toFixed(1)}%;top:0;transform:translateX(-50%);font-family:${th.fontMono};font-size:14px;color:${th.dim};`, `${Math.round(totalMs * f)}ms`);
+    });
+
+    const cursorLine = el(box, "tdv-abs", `left:${labelW}px;top:30px;width:2px;height:${totalH - 30}px;background:${th.amber};box-shadow:0 0 12px ${th.amber};z-index:10;pointer-events:none;`);
+    const rowItems = rows.map((r, i) => {
+      const top = 42 + i * (rowH + gap);
+      el(box, "tdv-abs", `left:0;top:${top}px;width:${labelW - 18}px;height:${rowH}px;display:flex;align-items:center;justify-content:flex-end;font-family:${th.fontDisplay};font-size:20px;font-weight:700;color:${th.ink};text-align:right;`, r.label);
+      const track = el(box, "tdv-abs", `left:${labelW}px;top:${top}px;width:${trackW}px;height:${rowH}px;background:${th.surface2};border-radius:10px;border:1px solid ${th.border};overflow:hidden;`);
+      const leftPct = (r.startMs / totalMs) * 100;
+      const widthPct = (r.durMs / totalMs) * 100;
+      const col = r.critical ? th.danger : (r.color || th.accent);
+      const fill = el(track, "tdv-abs", `left:${leftPct.toFixed(2)}%;top:4px;bottom:4px;width:0%;background:${col};border-radius:7px;display:flex;align-items:center;padding-left:12px;font-family:${th.fontMono};font-size:16px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;`, r.note || `${r.durMs}ms`);
+      return { r, fill, leftPct, widthPct, track };
+    });
+
+    return {
+      box,
+      update(t, t0, t1, o = {}) {
+        const u = eOutCubic(inv(t, t0, t1));
+        const curMs = u * totalMs;
+        css(cursorLine, { left: `${(labelW + u * trackW).toFixed(1)}px`, opacity: u > 0 && u < 1 ? "1" : "0.35" });
+        rowItems.forEach(({ r, fill, widthPct }) => {
+          const prog = clamp((curMs - r.startMs) / Math.max(1, r.durMs));
+          css(fill, { width: `${(widthPct * prog).toFixed(2)}%`, opacity: prog > 0.01 ? "1" : "0" });
+        });
+        if (o.out != null) {
+          const a = 1 - clamp((t - o.out) / 0.28);
+          css(box, { opacity: a.toFixed(3), visibility: a > 0.01 ? "visible" : "hidden" });
+        }
+      }
+    };
+  }
+
+  // ── 19. codeEvidence: Log / JSON Payload / Diff card for Investigation ─────
+  function codeEvidence(parent, { x = 220, y = 170, w = 1160, title = "EVIDENCE LOG", lines = [], paper = false, theme } = {}) {
+    const th = theme || TDV.getTheme("investigation");
+    const bg = paper ? (th.paperBg || "#EFE6D0") : th.codeBg;
+    const fg = paper ? (th.paperInk || "#2A2420") : "#E2E8F0";
+    const card = el(parent, "tdv-abs", `left:${x}px;top:${y}px;width:${w}px;border-radius:14px;background:${bg};border:1.5px solid ${th.border};box-shadow:0 24px 60px rgba(0,0,0,0.38);overflow:hidden;`);
+    el(card, "", `padding:12px 20px;border-bottom:1px solid ${th.border};font-family:${th.fontMono};font-size:15px;font-weight:700;letter-spacing:1.5px;color:${paper ? "#6B6156" : th.accent};display:flex;justify-content:space-between;`, `<span>${title}</span><span>LIVE TRACE</span>`);
+    const body = el(card, "", `padding:18px 22px;font-family:${th.fontMono};font-size:21px;line-height:1.68;color:${fg};`);
+    const lineEls = lines.map((ln, idx) => {
+      const text = typeof ln === "string" ? ln : ln.text;
+      const kind = typeof ln === "object" ? (ln.kind || "normal") : "normal";
+      const extra = kind === "add" ? `color:${th.success};` : (kind === "del" ? `color:${th.danger};text-decoration:line-through;opacity:0.85;` : (kind === "warn" ? `color:${th.danger};font-weight:700;` : ""));
+      return el(body, "", `padding:3px 10px;border-radius:6px;white-space:pre;${extra}`, `<span style="opacity:0.42;margin-right:16px;user-select:none;">${String(idx + 1).padStart(2, "0")}</span>${text}`);
+    });
+    return {
+      card, lineEls,
+      update(t, at = 0, o = {}) {
+        const { stagger = 0.08, hl = [], out = null } = o;
+        const a = fadeIO(t, at, out, 0.3, 0.25);
+        css(card, { opacity: a.toFixed(3), visibility: a > 0.005 ? "visible" : "hidden" });
+        lineEls.forEach((node, i) => {
+          const k = clamp((t - at - i * stagger) / 0.2);
+          const isHl = hl.includes(i);
+          css(node, {
+            opacity: k.toFixed(3),
+            background: isHl ? (paper ? "rgba(255,214,0,0.45)" : `${th.accent}28`) : "transparent",
+            boxShadow: isHl ? `inset 4px 0 0 ${paper ? th.danger : th.accent}` : "none"
+          });
+        });
+      }
+    };
+  }
+
+  // ── 20. isoStack: 2.5D Isometric Architecture Layers (Painter's Order) ─────
+  function isoStack(parent, { cx = 800, baseY = 690, layerW = 340, layerH = 110, depth = 32, gap = 74, layers = [], theme } = {}) {
+    const th = theme || TDV.getTheme("isometric");
+    const svg = svgEl("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}` }, parent);
+    svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;";
+    const hw = layerW / 2, hh = layerH / 2;
+
+    const groups = layers.map((L, i) => {
+      const y = baseY - i * gap;
+      const g = svgEl("g", {}, svg);
+      const top = svgEl("polygon", {
+        points: `${cx},${y - hh} ${cx + hw},${y} ${cx},${y + hh} ${cx - hw},${y}`,
+        fill: "#DCE3EC",
+        stroke: "#64748B",
+        "stroke-width": 2
+      }, g);
+      const left = svgEl("polygon", {
+        points: `${cx - hw},${y} ${cx},${y + hh} ${cx},${y + hh + depth} ${cx - hw},${y + depth}`,
+        fill: "#CBD5E1",
+        stroke: "#64748B",
+        "stroke-width": 2
+      }, g);
+      const right = svgEl("polygon", {
+        points: `${cx + hw},${y} ${cx},${y + hh} ${cx},${y + hh + depth} ${cx + hw},${y + depth}`,
+        fill: "#94A3B8",
+        stroke: "#64748B",
+        "stroke-width": 2
+      }, g);
+      const txt = el(parent, "tdv-abs", `left:${cx + hw + 38}px;top:${y - 16}px;font-family:${th.fontDisplay};font-size:24px;font-weight:800;color:${th.ink};white-space:nowrap;pointer-events:none;`, L.label);
+      const sub = L.sub
+        ? el(parent, "tdv-abs", `left:${cx + hw + 38}px;top:${y + 16}px;font-family:${th.fontMono};font-size:15px;color:${th.dim};white-space:nowrap;pointer-events:none;`, L.sub)
+        : null;
+      return { g, top, left, right, txt, sub, y, cfg: L };
+    });
+
+    return {
+      svg, groups,
+      update(t, at = 0, o = {}) {
+        const { active = -1, danger = -1 } = o;
+        groups.forEach((item, i) => {
+          const k = eOutCubic(clamp((t - at - i * 0.14) / 0.42));
+          const isAct = active === i;
+          const isErr = danger === i;
+          const lift = (1 - k) * 44 - (isAct || isErr ? 14 : 0);
+          item.g.setAttribute("transform", `translate(0, ${lift.toFixed(1)})`);
+          item.g.setAttribute("opacity", k.toFixed(3));
+          const accentFill = isErr ? th.danger : (isAct ? th.accent : null);
+          item.top.setAttribute("fill", accentFill ? accentFill : (th.light ? "#E2E8F0" : "#243044"));
+          item.left.setAttribute("fill", accentFill ? `${accentFill}CC` : (th.light ? "#CBD5E1" : "#1A2233"));
+          item.right.setAttribute("fill", accentFill ? `${accentFill}99` : (th.light ? "#94A3B8" : "#111827"));
+          const labelOp = active >= 0 || danger >= 0 ? (isAct || isErr ? 1 : 0.35) : k;
+          css(item.txt, { opacity: (k * labelOp).toFixed(3), color: accentFill || th.ink, transform: `translateY(${(isAct || isErr ? -8 : 0)}px)` });
+          if (item.sub) css(item.sub, { opacity: (k * labelOp).toFixed(3) });
+        });
+      }
+    };
+  }
+
+  TDV.kit = {
+    ask, titleCard, chapter, keyword, stamp, counter, foot, foots, choice,
+    trail, cutaway, tokens, marker, ring, focus, bars, spread,
+    flowGraph, waterfall, codeEvidence, isoStack
+  };
+})(window);
+
+  </script>
+  <script>
+(function () {
+  const { mount, kit, util } = window.TDV;
+  const { clamp, inv, eOutCubic, el, css } = util;
+
+  mount({
+    meta: { title: "为什么一半请求没有审计日志？", en: "GATEWAY BYPASS AUDIT" },
+    theme: "blueprint",
+    autoplay: true,
+
+    globalOverlay(root, ctx) {
+      const f = kit.foot(root, { theme: ctx.theme });
+      return {
+        render(absT) {
+          kit.foots(f, absT, [
+            [ctx.showTime("B02"), ctx.beatTime("B04"), "链路拓扑来自系统设计评审 · 正常路径必经 API Gateway"],
+            [ctx.showTime("B04"), ctx.beatTime("B05"), "现场日志样本（示意脱敏字段）"],
+            [ctx.showTime("B05"), ctx.duration, "注：覆盖率 100% → 50% 为典型旁路故障示意"]
+          ]);
+        }
+      };
+    },
+
+    beats: [
+      {
+        id: "B01",
+        label: "冷开场钩子",
+        dur: 3.4,
+        build(root, ctx) {
+          return {
+            q: kit.ask(root, {
+              tag: "PRODUCTION INCIDENT",
+              question: "为什么 50% 的核心调用<br>在审计表里查无此单？",
+              sub: "所有接口都接了统一网关，问题出在哪一步？",
+              theme: ctx.theme
+            })
+          };
+        },
+        render(showT, showU, absT, ctx, st) {
+          st.q.update(showT, 0, 3.2);
+        }
+      },
+      {
+        id: "B02",
+        label: "正常基准链路",
+        tell: {
+          tag: "01 · 预期链路",
+          title: "常规调用必须经过 Gateway 写入审计",
+          body: "Client 发起请求后先进入 API Gateway 鉴权落库，再转发至 Core Service。",
+          dur: 2.6
+        },
+        showDur: 3.8,
+        showBehindTell: true,
+        build(root, ctx) {
+          const ch = kit.chapter(root, { n: 1, cn: "基准链路", en: "EXPECTED PATH", theme: ctx.theme });
+          const fg = kit.flowGraph(root, {
+            theme: ctx.theme,
+            nodes: [
+              { id: "cli", badge: "CALLER", label: "Web / Mobile", x: 300, y: 450 },
+              { id: "gw", badge: "AUDIT", label: "API Gateway", x: 800, y: 450 },
+              { id: "svc", badge: "TARGET", label: "Core Service", x: 1300, y: 450 }
+            ],
+            edges: [
+              { id: "e1", from: "cli", to: "gw", kind: "sync", label: "HTTPS + Token" },
+              { id: "e2", from: "gw", to: "svc", kind: "success", label: "audit_id ✓" }
+            ]
+          });
+          return { ch, fg };
+        },
+        render(showT, showU, absT, ctx, st) {
+          st.ch.update(showT, 0);
+          const p1 = inv(showT, 0.2, 1.5);
+          const p2 = inv(showT, 1.6, 2.9);
+          st.fg.update({
+            nodes: {
+              cli: { state: p1 < 1 ? "active" : "normal" },
+              gw: { state: p1 >= 0.9 ? "success" : "dim", tag: p1 >= 0.95 ? "AUDIT ✓" : "" },
+              svc: { state: p2 >= 0.9 ? "success" : "dim", tag: p2 >= 0.95 ? "200 OK" : "" }
+            },
+            edges: {
+              e1: { draw: eOutCubic(p1), packet: p1 > 0 && p1 < 1 ? p1 : null, showLabel: p1 > 0.4 },
+              e2: { draw: eOutCubic(p2), packet: p2 > 0 && p2 < 1 ? p2 : null, showLabel: p2 > 0.4 }
+            }
+          });
+        }
+      },
+      {
+        id: "B03",
+        label: "旁路绕过发生",
+        tell: {
+          tag: "02 · 异常路径",
+          title: "内部定时任务走了内网直连，直接绕开 Gateway",
+          body: "同一套 Core Service 暴露了内网端口，SDK 降级重试时直连了后端。",
+          dur: 2.8
+        },
+        showDur: 4.2,
+        build(root, ctx) {
+          const ch = kit.chapter(root, { n: 2, cn: "旁路暴露", en: "BYPASS DETECTED", theme: ctx.theme });
+          const fg = kit.flowGraph(root, {
+            theme: ctx.theme,
+            nodes: [
+              { id: "cli", badge: "INTERNAL", label: "Batch Worker", x: 300, y: 480 },
+              { id: "gw", badge: "AUDIT", label: "API Gateway", x: 800, y: 480 },
+              { id: "svc", badge: "TARGET", label: "Core Service", x: 1300, y: 480 }
+            ],
+            edges: [
+              { id: "e1", from: "cli", to: "gw", kind: "sync", label: "常规入口" },
+              { id: "bypass", from: "cli", to: "svc", kind: "bypass", label: "⚠️ 内网直连绕过", curveY: -220 }
+            ]
+          });
+          const rg = kit.ring(root, { cx: 800, cy: 480, rx: 145, ry: 72, color: ctx.theme.danger, width: 5, seed: 5 });
+          const stp = kit.stamp(root, "审计旁路", { x: 800, y: 615, size: 68, color: ctx.theme.danger, rot: -6, theme: ctx.theme });
+          return { ch, fg, rg, stp };
+        },
+        render(showT, showU, absT, ctx, st) {
+          st.ch.update(showT, 0);
+          const pb = inv(showT, 0.3, 2.0);
+          st.fg.update({
+            nodes: {
+              cli: { state: "error" },
+              gw: { state: "dim", tag: "SKIPPED ✗" },
+              svc: { state: pb > 0.9 ? "error" : "normal", tag: pb > 0.9 ? "NO AUDIT ID" : "" }
+            },
+            edges: {
+              e1: { draw: 0, baseOpacity: 0.14, showLabel: false },
+              bypass: { draw: eOutCubic(pb), packet: pb > 0 && pb < 1 ? pb : null, showLabel: pb > 0.35 }
+            }
+          });
+          st.rg.update(showT, 1.9, 0.55);
+          st.stp.update(showT, 2.45);
+        }
+      },
+      {
+        id: "B04",
+        label: "现场抓包取证",
+        tell: {
+          tag: "03 · 证据特写",
+          title: "对比两条请求的 Header，根因一目了然",
+          body: "直连流量缺少 Gateway 注入的 x-audit-trace，却被后端默认放行。",
+          dur: 2.6
+        },
+        showDur: 4.0,
+        build(root, ctx) {
+          const ch = kit.chapter(root, { n: 3, cn: "证据对照", en: "HEADER TRACE", theme: ctx.theme });
+          const wrap = el(root, "tdv-abs", "left:0;top:0;width:1600px;height:900px;");
+          const ev = kit.codeEvidence(wrap, {
+            x: 240, y: 210, w: 1120,
+            title: "POST /internal/v1/transfer · REQUEST HEADERS",
+            theme: ctx.theme,
+            lines: [
+              { text: 'host: "core-svc.internal:8080"', kind: "normal" },
+              { text: 'x-caller-app: "batch-worker"', kind: "normal" },
+              { text: '- x-audit-trace: "aud_9f81c2..."  // MISSING!', kind: "del" },
+              { text: '+ x-direct-bypass: "true"          // ACCEPTED BY DEFAULT', kind: "warn" },
+              { text: 'status: 200 OK (0 audit rows written)', kind: "normal" }
+            ]
+          });
+          const mk = kit.marker(wrap, { x: 266, y: 356, w: 720, h: 38, color: "rgba(255,107,91,0.32)" });
+          return { ch, wrap, ev, mk };
+        },
+        render(showT, showU, absT, ctx, st) {
+          st.ch.update(showT, 0);
+          st.ev.update(showT, 0.1, { stagger: 0.12, hl: showT > 1.2 ? [2, 3] : [] });
+          st.mk.update(showT, 1.4, 0.4);
+          kit.focus(st.wrap, showT, [
+            [0, { x: 800, y: 450, s: 1.0 }],
+            [1.3, { x: 800, y: 450, s: 1.0 }],
+            [2.4, { x: 740, y: 390, s: 1.18 }]
+          ]);
+        }
+      },
+      {
+        id: "B05",
+        label: "量化影响与互动验证",
+        tell: {
+          tag: "04 · 影响与沙盒",
+          title: "审计覆盖率跌至 50%，下面可亲自触发对比",
+          body: "强制 mTLS + 校验 x-audit-trace 签名后，直连旁路将被立即拦截。",
+          dur: 2.6
+        },
+        showDur: 2.8,
+        interactive: true,
+        stopAt: 4.8,
+        build(root, ctx) {
+          const ch = kit.chapter(root, { n: 4, cn: "覆盖率对比", en: "IMPACT", theme: ctx.theme });
+          const b = kit.bars(root, {
+            x: 340, y: 230, w: 920, h: 430,
+            values: [100, 50, 100],
+            labels: ["设计预期", "旁路现状", "加固后"],
+            colors: [ctx.theme.accent, ctx.theme.danger, ctx.theme.success],
+            fmt: (v) => `${v}%`,
+            max: 110,
+            theme: ctx.theme
+          });
+          return { ch, b };
+        },
+        render(showT, showU, absT, ctx, st) {
+          st.ch.update(showT, 0);
+          st.b.update(showT, 0.1, 1.4, { hl: showT > 1.6 ? 1 : -1 });
+        },
+        buildInteractive(slot) {
+          slot.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+              <strong style="font-size:17px;">互动沙盒：触发常规 vs 旁路调用</strong>
+              <div style="display:flex;gap:8px;">
+                <button class="tdv-btn primary" id="demo-ok">▶ 常规经网关</button>
+                <button class="tdv-btn" id="demo-bad" style="border-color:var(--danger);color:var(--danger);">⚠ 内网直连旁路</button>
+              </div>
+            </div>
+            <div id="demo-out" style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:14px;font-family:var(--font-mono);font-size:13px;line-height:1.6;">
+              点击按钮测试审计写入状态…
+            </div>`;
+          const out = slot.querySelector("#demo-out");
+          slot.querySelector("#demo-ok").addEventListener("click", () => {
+            out.innerHTML = `<span style="color:var(--success);font-weight:700;">[PASS]</span> Gateway 注入 x-audit-trace → 审计落库成功 (100%)`;
+          });
+          slot.querySelector("#demo-bad").addEventListener("click", () => {
+            out.innerHTML = `<span style="color:var(--danger);font-weight:700;">[BYPASS]</span> 绕过 Gateway 直连后端 → 缺少审计记录！加固后将返回 403 Forbidden`;
+          });
+        }
+      }
+    ]
+  });
+})();
+
+  </script>
+</body>
+</html>

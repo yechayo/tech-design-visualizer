@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title><!--__TITLE__--></title>
+  <style>
+    :root {
+      --bg: #0F3460;
+      --bg-outer: #0A2342;
+      --surface: rgba(15, 52, 96, 0.92);
+      --surface-solid: #123F74;
+      --surface-2: #194C8A;
+      --border: rgba(234, 242, 255, 0.25);
+      --ink: #EAF2FF;
+      --dim: #9CC0E8;
+      --accent: #60A5FA;
+      --accent2: #FF6B5B;
+      --danger: #FF6B5B;
+      --success: #4ADE80;
+      --amber: #FBBF24;
+      --font-display: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-body);
+      background: var(--bg-outer);
+      color: var(--ink);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tdv-abs { position: absolute; }
+
+    /* Minimal Topbar */
+    .tdv-topbar {
+      height: 46px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface-solid);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      z-index: 30;
+    }
+    .tdv-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .tdv-title {
+      font-family: var(--font-display);
+      font-size: 14px;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tdv-theme-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--dim);
+      white-space: nowrap;
+    }
+    .tdv-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Center Viewport */
+    .tdv-viewport {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 12px;
+    }
+    .tdv-scaler {
+      position: relative;
+      flex-shrink: 0;
+    }
+    #tdv-stage {
+      will-change: transform, filter;
+    }
+    #tdv-stage.is-interactive-dim {
+      filter: brightness(0.45) blur(3px);
+    }
+
+    /* One-Spot Tell Overlay (Responsive CSS pixels, crisp on mobile & desktop) */
+    .tdv-tell-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      z-index: 22;
+    }
+    .tdv-tell-card {
+      width: min(680px, 92%);
+      background: var(--surface);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 28px 34px 24px;
+      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.42);
+      text-align: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .tdv-tell-tag {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .tdv-tell-title {
+      font-family: var(--font-display);
+      font-size: clamp(20px, 3vw, 32px);
+      font-weight: 900;
+      line-height: 1.3;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    .tdv-tell-body {
+      font-size: clamp(14px, 1.8vw, 18px);
+      line-height: 1.6;
+      color: var(--dim);
+    }
+    .tdv-tell-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3.5px;
+      background: var(--surface-2);
+    }
+    .tdv-tell-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+    }
+
+    /* Interactive Stop Beat Overlay */
+    .tdv-interactive-layer {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 25;
+      overflow-y: auto;
+    }
+    .tdv-interactive-layer.active { display: flex; }
+    .tdv-interactive-box {
+      width: min(860px, 96%);
+      max-height: 92%;
+      overflow-y: auto;
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1.5px solid var(--accent);
+      border-radius: 18px;
+      padding: 22px 26px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      user-select: text;
+    }
+    .tdv-inter-footer {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Bottom Transport Bar */
+    .tdv-controls {
+      background: var(--surface-solid);
+      border-top: 1px solid var(--border);
+      padding: 10px 18px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+      z-index: 30;
+    }
+    .tdv-scrubber {
+      position: relative;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .tdv-scrub-rail {
+      position: relative;
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .tdv-scrub-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+      border-radius: 999px;
+    }
+    .tdv-scrub-markers {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .tdv-marker {
+      position: absolute;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--dim);
+      border: 1.5px solid var(--surface-solid);
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+      transition: transform 0.15s, background 0.15s;
+    }
+    .tdv-marker:hover { transform: translate(-50%, -50%) scale(1.45); background: var(--ink); }
+    .tdv-marker.is-interactive { background: var(--amber); width: 10px; height: 10px; }
+
+    .tdv-ctrl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tdv-btn-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .tdv-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--ink);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    .tdv-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .tdv-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .tdv-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #0B1120;
+    }
+    [data-light="1"] .tdv-btn.primary { color: #FFFFFF; }
+    .tdv-meta-readout {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--dim);
+      min-width: 0;
+    }
+    .tdv-beat-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 420px;
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    @media (max-width: 780px) {
+      .tdv-topbar { height: 42px; padding: 0 12px; }
+      .tdv-theme-tag { display: none; }
+      .tdv-viewport { padding: 6px; }
+      .tdv-tell-card { padding: 20px 18px 18px; }
+      .tdv-interactive-box { padding: 16px; }
+      .tdv-controls { padding: 8px 12px 10px; }
+      .tdv-beat-label { max-width: 190px; font-size: 11px; }
+      .tdv-btn { padding: 5px 9px; font-size: 12px; }
+    }
+
+    /*__EXTRA_CSS__*/
+  </style>
+</head>
+<body>
+  <header class="tdv-topbar">
+    <div class="tdv-topbar-left">
+      <div class="tdv-title" id="tdv-title"><!--__TITLE__--></div>
+      <div class="tdv-theme-tag" id="tdv-theme-tag"></div>
+    </div>
+    <div class="tdv-topbar-right">
+      <button class="tdv-btn" id="tdv-btn-speed" title="切换播放倍速">1×</button>
+      <button class="tdv-btn" id="tdv-btn-restart" title="从头播放 (R)">↻ 重播</button>
+    </div>
+  </header>
+
+  <main class="tdv-viewport" id="tdv-viewport">
+    <div class="tdv-scaler" id="tdv-scaler">
+      <div id="tdv-stage"></div>
+    </div>
+
+    <div class="tdv-tell-layer" id="tdv-tell-layer">
+      <div class="tdv-tell-card" id="tdv-tell-card">
+        <div class="tdv-tell-tag" id="tdv-tell-tag"></div>
+        <div class="tdv-tell-title" id="tdv-tell-title"></div>
+        <div class="tdv-tell-body" id="tdv-tell-body"></div>
+        <div class="tdv-tell-track"><div class="tdv-tell-bar" id="tdv-tell-bar"></div></div>
+      </div>
+    </div>
+
+    <div class="tdv-interactive-layer" id="tdv-interactive-layer">
+      <div class="tdv-interactive-box">
+        <div id="tdv-interactive-slot"></div>
+        <div class="tdv-inter-footer">
+          <span style="font-size:12px;color:var(--dim);">体验完成后可继续播放</span>
+          <button class="tdv-btn primary" id="tdv-interactive-resume">继续播放 → (Space)</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="tdv-controls">
+    <div class="tdv-scrubber" id="tdv-scrubber" title="拖动或点击跳转进度">
+      <div class="tdv-scrub-rail"><div class="tdv-scrub-fill" id="tdv-scrub-fill"></div></div>
+      <div class="tdv-scrub-markers" id="tdv-scrub-markers"></div>
+    </div>
+    <div class="tdv-ctrl-row">
+      <div class="tdv-btn-group">
+        <button class="tdv-btn primary" id="tdv-btn-play">▶ 播放</button>
+        <button class="tdv-btn" id="tdv-btn-prev">← 上一拍</button>
+        <button class="tdv-btn" id="tdv-btn-next">下一拍 →</button>
+      </div>
+      <div class="tdv-meta-readout">
+        <span class="tdv-beat-label" id="tdv-beat-label"></span>
+        <span id="tdv-time">00:00 / 00:00</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+/*__THEMES_JS__*/
+  </script>
+  <script>
+/*__PLAYER_JS__*/
+  </script>
+  <script>
+/*__KIT_JS__*/
+  </script>
+  <script>
+/*__SCENE_JS__*/
+  </script>
+</body>
+</html>
